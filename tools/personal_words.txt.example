@@ -1,0 +1,4 @@
+# Words make_release_zip.py refuses in the zip: your own names, user name, PC name. One per line.
+# "=word" counts only as a whole word (so a short name does not match inside other words).
+yourname
+=yoursurname

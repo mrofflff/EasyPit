@@ -1,0 +1,32 @@
+# build output
+build/
+build-dev/
+out/
+*.addon64
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+
+# third-party code fetched at build time
+third_party/
+
+# game-derived data and recordings: never commit
+dumps/
+recordings/
+*.CT
+*.log
+
+# IDE
+/.vs/
+*.user
+CMakeUserPresets.json
+
+# crash dumps
+*.dmp
+
+# local personal words for tools/make_release_zip.py
+tools/personal_words.txt
+# local paths of older game builds for the file checks
+tests/local_game_files.txt

@@ -22,12 +22,12 @@ In the car
 
 VR (optional, experimental)
 ---------------------------
-1. Copy "VR (optional)\EasyPitVR.dll" next to EasyPit.addon64 (it draws the panel in the headset).
-2. In the game (flat screen): Home > Add-ons > EasyPit > Work in progress > "Set up ReShade for VR", then restart.
+1. In the game (flat screen): Home > Add-ons > EasyPit > Work in progress > "Set up ReShade for VR", then restart.
    (In VR, SteamVR loads Windows' own dxgi.dll first, so ReShade must be dinput8.dll. The button renames
    ReShade's dxgi.dll to dinput8.dll; it works for flat screen too. Undo renames it back.)
    If the button can't do it: rename dxgi.dll to dinput8.dll in the game folder yourself.
-3. Turn on "Show the pit menu in the VR headset" in the same tab.
+2. Tick "Show the pit menu in the VR headset" in the same tab. EasyPit then writes its VR helper file
+   EasyPitVR.dll (it draws the panel in the headset) next to EasyPit.addon64 by itself.
 Warning: if you run ReShade's setup again later, it puts a dxgi.dll back next to dinput8.dll and the game
 won't start: delete that new dxgi.dll.
 
@@ -40,7 +40,7 @@ If it doesn't work
 
 Uninstall
 ---------
-Delete EasyPit.addon64, EasyPitVR.dll (if you added it) and EasyPit.log from the game folder.
+Delete EasyPit.addon64, EasyPitVR.dll (only there if you used VR) and EasyPit.log from the game folder.
 Your ReShade stays as it is. To remove ReShade too, run ReShade's setup again and choose Uninstall.
 
 Not affiliated with Reiza Studios or ReShade.

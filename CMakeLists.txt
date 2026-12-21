@@ -253,6 +253,12 @@ target_link_libraries(EasyPitVR PRIVATE imgui::headers d3d11 d3dcompiler)
 target_compile_definitions(EasyPitVR PRIVATE PITMOD_PREVIEW WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 target_compile_options(EasyPitVR PRIVATE /utf-8 /EHsc)
 
+# v0.49.1 (branch vr-embed): EasyPitVR.dll rides inside the add-on as resource 101 (RCDATA). The add-on writes it next to itself the
+# first time the headset panel needs it (monitor.cpp, vr_dll_ready), so players get one file.
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vr_embed_$<CONFIG>.rc" CONTENT "101 RCDATA \"$<TARGET_FILE:EasyPitVR>\"\n")
+target_sources(EasyPit PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/vr_embed_$<CONFIG>.rc")
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/vr_embed_$<CONFIG>.rc" PROPERTIES OBJECT_DEPENDS "$<TARGET_FILE:EasyPitVR>")
+add_dependencies(EasyPit EasyPitVR)
 # U1/U2/U4: the build guard (known game builds, modes, faults) and the installed game files.
 add_executable(test_build_guard tests/test_build_guard.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp src/log.cpp)
 target_include_directories(test_build_guard PRIVATE src)

@@ -2684,14 +2684,8 @@ namespace pitmod::monitor
             return;                          // no SteamVR in the game: nothing to do, and never load it
         if (g_vr_dll == nullptr && !g_vr_load_failed)
         {
-            HMODULE self = nullptr;
-            wchar_t path[MAX_PATH] = {};
-            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCWSTR>(&vr_panel_tick), &self);
-            const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
-            std::wstring file(path, n);
-            file = file.substr(0, file.find_last_of(L"\\/") + 1) + L"EasyPitVR.dll";
-            g_vr_dll = LoadLibraryW(file.c_str());
+            const std::wstring file = pitmod::vr_setup::unpack_vr_dll();
+            g_vr_dll = file.empty() ? nullptr : LoadLibraryW(file.c_str());
             if (g_vr_dll != nullptr)
             {
                 g_vr_frame = reinterpret_cast<pitmod::vr_panel::FrameFn>(GetProcAddress(g_vr_dll, "pitmod_vr_frame"));

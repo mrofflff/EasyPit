@@ -5,7 +5,11 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include <cstdint>
+#include <cstring>
 #include <cwctype>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 #include "log.h"
@@ -113,4 +117,54 @@ std::string pitmod::vr_setup::run(bool undo)
     }
     pitmod::log::line("%s: renamed %s to %s in the game folder", what, narrow(d.from).c_str(), narrow(d.to).c_str());
     return undo ? "Done: ReShade is dxgi.dll again. Restart the game." : "Done: ReShade is now dinput8.dll. Restart the game. Works for flat screen too.";
+}
+
+// v0.49.1 (branch vr-embed): EasyPitVR.dll is inside the add-on (resource 101). Makes sure the file next to the add-on is that
+// one: written if missing; if a different one is there, it is renamed to EasyPitVR.dll.old (never deleted or overwritten; an
+// older .old is renamed .old2 ... first). Returns the path to load, or "" if the file can't be made (logged).
+std::wstring pitmod::vr_setup::unpack_vr_dll()
+{
+    HMODULE self = nullptr;
+    wchar_t path[MAX_PATH] = {};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&pitmod::vr_setup::unpack_vr_dll), &self);
+    const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+    const std::wstring folder = std::wstring(path, n).substr(0, std::wstring(path, n).find_last_of(L"\\/") + 1);
+    const std::wstring file = folder + L"EasyPitVR.dll";
+    const HRSRC res = FindResourceW(self, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10));   // 10 = RT_RCDATA
+    const HGLOBAL mem = res != nullptr ? LoadResource(self, res) : nullptr;
+    const uint8_t *data = mem != nullptr ? static_cast<const uint8_t *>(LockResource(mem)) : nullptr;
+    const DWORD size = res != nullptr ? SizeofResource(self, res) : 0;
+    if (data == nullptr || size == 0)
+        return file;   // a build without the inside copy: use the file as before
+    std::ifstream in(file, std::ios::binary);
+    if (in)
+    {
+        const std::string have((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        if (have.size() == size && std::memcmp(have.data(), data, size) == 0)
+            return file;   // already ours
+        if (GetModuleHandleW(file.c_str()) != nullptr)
+            return file;   // loaded already (can't be): leave it
+        std::wstring old = folder + L"EasyPitVR.dll.old";
+        for (int i = 2; GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES && i < 100; ++i)
+            old = folder + L"EasyPitVR.dll.old" + std::to_wstring(i);
+        if (!MoveFileExW(file.c_str(), old.c_str(), 0))
+        {
+            pitmod::log::line("VR panel: EasyPitVR.dll next to the add-on is another version and could not be moved aside (error %lu): using it", GetLastError());
+            return file;
+        }
+        pitmod::log::line("VR panel: EasyPitVR.dll next to the add-on was another version: moved aside (EasyPitVR.dll.old...)");
+    }
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(data), size);
+    out.close();
+    if (!out)
+    {
+        pitmod::log::line("VR panel: could not write EasyPitVR.dll next to the add-on (no permission?)");
+        DeleteFileW(file.c_str());   // only our own half-written file
+        return L"";
+    }
+    pitmod::log::line("VR panel: wrote EasyPitVR.dll next to the add-on (%lu bytes, from inside the add-on)", size);
+    return file;
 }

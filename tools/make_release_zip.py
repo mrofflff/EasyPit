@@ -3,7 +3,7 @@
 v0.49.1: ReShade is no longer in the zip (players install the official ReShade with full add-on support themselves), so no
 dinput8.dll, ReShade.ini.default, setup bat or ReShade licence. The zip holds the RELEASE add-on (build/Release/EasyPit.addon64,
 never the dev one), release/README.txt (Windows line ends) and "VR (optional)/" with EasyPitVR.dll of the same build and a
-one-line note. Then it looks through everything in the zip for personal names and paths: any hit and the zip is deleted.
+one-line note (branch vr-embed: only the add-on and README.txt; EasyPitVR.dll is inside the add-on). Then it looks through everything in the zip for personal names and paths: any hit and the zip is deleted.
 The names to look for are your own: one per line in tools/personal_words.txt (not in git, see personal_words.txt.example).
 """
 import pathlib, re, subprocess, sys, zipfile
@@ -64,13 +64,12 @@ def main():
     name, pver, fver = product(addon)
     assert name == "EasyPit" and pver == version, f"release add-on is {name} {pver}, wanted {version} (not -dev)"
     vr = ROOT / "build" / "Release" / "EasyPitVR.dll"
-    assert vr.stat().st_mtime >= addon.stat().st_mtime - 600, "EasyPitVR.dll is older than the add-on: build the release preset again"
     assert b"pitmod_vr_frame" in vr.read_bytes(), "EasyPitVR.dll does not export pitmod_vr_frame"
+    # Branch vr-embed: EasyPitVR.dll is inside the add-on (resource 101) and written next to it when the headset panel needs it.
+    assert vr.read_bytes() in addon.read_bytes(), "the add-on does not hold the current EasyPitVR.dll: build the release preset again"
     files = {
         "EasyPit.addon64": addon.read_bytes(),
         "README.txt": crlf((ROOT / "release" / "README.txt").read_bytes()),
-        "VR (optional)/EasyPitVR.dll": vr.read_bytes(),
-        "VR (optional)/READ ME.txt": b"Only for VR: see the VR part of README.txt (rename dxgi.dll to dinput8.dll, put EasyPitVR.dll next to EasyPit.addon64).\r\n",
     }
     hits = [h for n, d in files.items() for h in personal_hits(n, d)]
     hits += [f"name: {n}" for n in files if any(w.decode().lower() in n.lower() for w, _ in PERSONAL)]

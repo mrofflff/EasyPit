@@ -32,4 +32,8 @@ namespace pitmod::vr_setup
     State read_state();
     // Does what decide() says. Returns the text to show; every attempt goes to the log.
     std::string run(bool undo);
+
+    // v0.49.1: EasyPitVR.dll is inside the add-on (resource 101). Writes it next to the add-on if missing; a different file there is
+    // renamed EasyPitVR.dll.old first (never deleted or overwritten). Returns the path to load, "" if it could not be written.
+    std::wstring unpack_vr_dll();
 }

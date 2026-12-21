@@ -612,6 +612,11 @@ namespace
         later.clock_x = later.ticks_to = 19.4f * ppm;
         const Ruler l = Ruler::make(later);
         CHECK(std::fabs((l.labels[1].x0 + l.labels[1].x1) * 0.5f - 14.4f * ppm) < 0.01f);
+        // v0.49.5: the live clock "20:24" at the start of the bar hides the "20" right under it, not the "15".
+        Ruler::Input live = in;
+        live.now_w = 40;
+        const Ruler lv = Ruler::make(live);
+        CHECK(lv.labels[4].minute == 20 && lv.labels[4].hidden && !lv.labels[3].hidden);
         // The clock past the tank (lots of race left): only the clock minutes that fit, 70 at the empty end would be 70 - 38.9.
         Ruler::Input far = in;
         far.clock_at = 70.0f;

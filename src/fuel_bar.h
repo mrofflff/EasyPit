@@ -131,6 +131,7 @@ namespace pitmod
             float clock_w = 0;                 // width of "0:00", 0 = from sym_char_w
             float section_w = 0;               // width of "last lap", between "0:00" and the flag, 0 = none
             float ticks_to = -1;               // v0.45: minute ticks only up to here (the clock, or the flag), < 0 = the whole bar
+            float now_w = 0;                   // v0.49.5: width of the live race clock ("24:37") at x0 in clock mode; numbers under it hide
             float clock_at = -1;               // v0.50: a timed race: the minute on the ruler where the race clock shows 0:00 (may lie past
                                                // the tank); the numbers are then the race clock there, counting down to 0 at 0:00. < 0 = minutes from now
             float min_tick_px = 6, label_gap = 8;

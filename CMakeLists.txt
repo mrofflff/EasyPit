@@ -3,7 +3,7 @@
 # Dev (testing features):  cmake --preset vs2022-x64-dev  &&  cmake --build --preset dev      ->  build-dev\Release\EasyPit_dev.addon64
 cmake_minimum_required(VERSION 3.24)
 
-project(EasyPit VERSION 0.49.4 LANGUAGES CXX RC)
+project(EasyPit VERSION 0.49.5 LANGUAGES CXX RC)
 
 # OFF: the release for players, without any testing feature (no Testing tab, debug panels, recorder, crew loggers, pictures, memory hunt).
 # ON: the dev build with all of them; it shows "-dev" in its version. Every target of the build folder gets PITMOD_DEV=0 or 1.

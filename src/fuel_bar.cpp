@@ -206,6 +206,9 @@ pitmod::Ruler pitmod::Ruler::make(const Input &in)
             l.hidden = l.hidden || touch(l.x0, l.x1, in.flag_x, in.flag_x + in.flag_w);
         if (in.rain_x >= 0.0f)
             l.hidden = l.hidden || touch(l.x0, l.x1, in.rain_x - in.rain_w, in.rain_x + in.rain_w);
+        // v0.49.5: the live race clock at the start of the bar ("24:37") wins over a number under it.
+        if (clock_mode && in.now_w > 0.0f)
+            l.hidden = l.hidden || l.x0 < in.x0 + in.now_w + in.gap;
         r.labels.push_back(l);
     }
     return r;

@@ -346,7 +346,17 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         else if (in.flag_x >= 0.0f)
             in.ticks_to = in.flag_x;   // a lap race: minutes up to the flag, nothing over the white box
         in.clock_at = v.clock_minutes;   // v0.49.4: a timed race: the numbers are the race clock
+        // v0.49.5: and the race clock itself, live to the second, at the start of the bar (now).
+        char now_clock[16] = "";
+        if (v.clock_minutes >= 0.0f)
+        {
+            const int sec = static_cast<int>(v.clock_minutes * 60.0f);
+            std::snprintf(now_clock, sizeof(now_clock), "%d:%02d", sec / 60, sec % 60);
+            in.now_w = text_w(num, now_clock);
+        }
         const Ruler r = Ruler::make(in);
+        if (now_clock[0] != '\0')
+            text_left(dl, num, b0.x, num_y, col(kWhite, a), now_clock);
         for (const Ruler::Tick &t : r.ticks)
         {
             const float len = (t.big ? 8.0f : 4.0f) * s;

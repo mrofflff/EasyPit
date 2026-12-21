@@ -37,6 +37,8 @@ If it doesn't work
 - "only limited add-on functionality" at the top of ReShade: you have the normal ReShade. Install the
   one with full add-on support (step 1) over it.
 - Nothing on screen: check step 4.
+- Slow loading: EasyPit needs no shader effects. Tick "Load only enabled effects" in ReShade's Settings,
+  or install fewer shader packages.
 - Report bugs with your EasyPit.log (in the game folder).
 
 Uninstall

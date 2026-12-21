@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 
+#include "after_stop.h"
 #include "binds_draw.h"
 #include "crew_log.h"
 #include "dpad_hook.h"
@@ -36,6 +37,7 @@
 #include "tyre_menu.h"
 #include "tyre_menu_draw.h"
 #include "tyre_names.h"
+#include "vr_setup.h"
 #include "wheel_layout.h"
 #if PITMOD_DEV   // testing features, not in the release
 #include "mem_hunt.h"
@@ -253,6 +255,11 @@ namespace
     bool g_tyre_sent = false;
     bool g_editing = false;              // the layout is being edited: sample content, and the mouse moves the elements
     bool g_no_tyre_due = false;          // a new pit request: "no tyre change" still has to go to the game
+    // v0.49.1, after a stop (update_after_stop):
+    pitmod::AfterStop g_after_stop;
+    int g_tyre_before_ours = -1;   // the game's tyre before our first change since the last stop, -1 = no change of ours yet
+    int g_tyre_ours = -1;          // the tyre our last change left
+    bool g_restoring = false;      // the change in flight is the put-back itself: not one of ours to undo
 #if PITMOD_DEV
     float g_debug_panel_bottom = 0.0f;   // y below the debug panel, so the D-pad panel sits under it
 #endif
@@ -572,6 +579,7 @@ namespace
     // Sends the tyre (the game's number), with the fuel if litres >= 0, to the game.
     void send_to_game(int tyre, int litres)
     {
+        g_restoring = false;   // a new change: the put-back (if one was in flight) is replaced
         g_tyre_sent = pitmod::game_tyre::installed() && !g_tyre_names_bad;
         if (!g_tyre_sent)
             return;
@@ -616,6 +624,83 @@ namespace
         send_to_game(gt::tyre_none, litres);
         log_fuel_request(litres);
         pitmod::log::line("No tyre change: new pit request, None sent to the game%s", litres >= 0 ? " with the fuel" : ", fuel left as it is");
+    }
+
+    // v0.49.1 (after_stop.h): after every stop the tyre in the game's pit plan goes back to what it was before the mod's first
+    // change since the last stop (usually "no tyre change"), so a later stop without a pit request (a drive-in after a crash) does
+    // not fit the last pick again. The mod changed nothing: left alone. The saved pit setups are protected as for every change
+    // (the call writes into the active saved setup, which is put back as it was), so the mod never leaves a setup of its own behind
+    // and the player's own setups, with whatever tyre they hold, stay as they are.
+
+    // From update_game_tyre, on every result of a change: remembers what to put back.
+    void note_tyre_result(const pitmod::game_tyre::Snapshot &t)
+    {
+        namespace gt = pitmod::game_tyre;
+        if (g_restoring)
+        {
+            g_restoring = false;
+            if (t.status == gt::Status::ok)
+                g_tyre_before_ours = g_tyre_ours = -1;
+            return;
+        }
+        if (t.status != gt::Status::ok)
+            return;
+        if (g_tyre_before_ours < 0 && t.before >= 0)
+            g_tyre_before_ours = t.before;
+        g_tyre_ours = t.after;
+    }
+
+    void update_after_stop(const ams2::SharedMemory &sm, const pitmod::TyreMenu::Inputs &in)
+    {
+        namespace gt = pitmod::game_tyre;
+        pitmod::AfterStop::Inputs a;
+        a.active = in.guard_active && g_settings.no_tyre_default && gt::installed();
+        a.in_box = in.in_box;
+        a.on_track = sm.mPitMode == ams2::PIT_MODE_NONE;
+        a.no_request = sm.mPitSchedule == ams2::PIT_SCHEDULE_NONE;
+        a.playing = in.playing;
+        if (!a.active)
+            g_tyre_before_ours = g_tyre_ours = -1, g_restoring = false;   // session over: the game starts the next one from its setup
+        // Before putting anything back, look at the game's pit plan again: if the player changed the tyre in the game's own menu
+        // after our change, it is theirs and stays.
+        static ULONGLONG check_at = 0;
+        const ULONGLONG now = GetTickCount64();
+        if (g_after_stop.update(a))
+        {
+            if (g_tyre_before_ours < 0 || g_tyre_ours == g_tyre_before_ours)
+            {
+                pitmod::log::line("After the stop: the mod changed no tyre since the last stop, the game's pit plan left as it is");
+                g_tyre_before_ours = g_tyre_ours = -1;
+                return;
+            }
+            gt::setter().request_refresh();
+            check_at = now + 700;
+            return;
+        }
+        if (check_at == 0 || now < check_at)
+            return;
+        check_at = 0;
+        if (!a.active || !a.on_track || !a.no_request)
+            return;   // the session ended, or a new pit request came first: that one starts with no tyre change itself
+        if (g_tyre.mask_known && g_tyre.current != g_tyre_ours)
+        {
+            pitmod::log::line("After the stop: the game's pit plan has %s, not the mod's %s: changed by the player, left as it is",
+                gt::tyre_name(g_tyre.current), gt::tyre_name(g_tyre_ours));
+            g_tyre_before_ours = g_tyre_ours = -1;
+            return;
+        }
+        const char *why = g_tyre_names_bad ? "the tyre numbers don't match their names for this car" :
+            !gt::saved_known() || !gt::setter().cleanup_works() ? "the saved pit setups can't be protected" : "";
+        if (*why != '\0')
+        {
+            pitmod::log::line("After the stop: tyre NOT put back to %s: %s", gt::tyre_name(g_tyre_before_ours), why);
+            g_tyre_before_ours = g_tyre_ours = -1;
+            return;
+        }
+        pitmod::log::line("After the stop: tyre put back to %s, as before the mod's change (the stop had %s), fuel left as it is",
+            gt::tyre_name(g_tyre_before_ours), gt::tyre_name(g_tyre_ours));
+        send_to_game(g_tyre_before_ours, -1);
+        g_restoring = g_tyre_sent;
     }
 
     // Top of the menu while nothing is picked: what the stop would fit now, as read from the game.
@@ -1658,6 +1743,7 @@ namespace
             g_no_tyre_due = false;
         log_menu_events(g_menu.update(in, GetTickCount64()), &sm);
         update_no_tyre(sm);
+        update_after_stop(sm, in);
     }
 
     pitmod::FuelModel::Sample fuel_sample(const ams2::SharedMemory &sm)
@@ -2494,6 +2580,7 @@ namespace
         g_tyre_logged = g_tyre.status;
         if (!new_result)
             return;
+        note_tyre_result(g_tyre);
         if (g_tyre.status == gt::Status::ok)
             pitmod::log::line("Set tyre: OK  %s -> %s, via the game's own pit menu function (reapplied %d)", gt::tyre_name(g_tyre.before),
                 gt::tyre_name(g_tyre.after), g_tyre.reapplied);
@@ -3464,6 +3551,16 @@ namespace
             pitmod::log::line("VR panel %s in the Add-ons tab", g_settings.vr_panel ? "enabled" : "disabled");
         }
         help("The fuel bar straight ahead, the tyre menu where you set it below (from your eyes at the last SteamVR recentre).");
+        // v0.49.1 (vr_setup.h): in VR ReShade has to be dinput8.dll. One click renames it; nothing is deleted.
+        static std::string vr_setup_text;
+        if (ImGui::Button("Set up ReShade for VR"))
+            vr_setup_text = pitmod::vr_setup::run(false);
+        ImGui::SameLine();
+        if (ImGui::Button("Undo##vrsetup"))
+            vr_setup_text = pitmod::vr_setup::run(true);
+        help("In VR, SteamVR loads Windows' own dxgi.dll first, so ReShade must be dinput8.dll.\nThis renames ReShade's dxgi.dll in the game folder to dinput8.dll (Undo: back). Then restart the game.\nIf you run ReShade's setup again later, it puts a dxgi.dll back: delete that one, or the game won't start.");
+        if (!vr_setup_text.empty())
+            ImGui::TextWrapped("%s", vr_setup_text.c_str());
         if (g_settings.vr_panel)
         {
             if (ImGui::SliderInt("Menu left / right (cm)", &g_settings.vr_menu_x_cm, -100, 100))

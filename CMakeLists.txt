@@ -3,7 +3,7 @@
 # Dev (testing features):  cmake --preset vs2022-x64-dev  &&  cmake --build --preset dev      ->  build-dev\Release\EasyPit_dev.addon64
 cmake_minimum_required(VERSION 3.24)
 
-project(EasyPit VERSION 0.49.0 LANGUAGES CXX RC)
+project(EasyPit VERSION 0.49.1 LANGUAGES CXX RC)
 
 # OFF: the release for players, without any testing feature (no Testing tab, debug panels, recorder, crew loggers, pictures, memory hunt).
 # ON: the dev build with all of them; it shows "-dev" in its version. Every target of the build folder gets PITMOD_DEV=0 or 1.
@@ -66,6 +66,7 @@ add_library(EasyPit SHARED
     src/tyre_menu.cpp
     src/tyre_menu_draw.cpp
     src/tyre_names.cpp
+    src/vr_setup.cpp
     src/wheel_layout.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/version.rc"
 )
@@ -133,6 +134,13 @@ add_executable(test_tyre_menu tests/test_tyre_menu.cpp src/tyre_menu.cpp src/dpa
 target_include_directories(test_tyre_menu PRIVATE src)
 target_compile_options(test_tyre_menu PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME tyre_menu COMMAND test_tyre_menu)
+
+# v0.49.1: which cases of "Set up ReShade for VR" rename and which refuse.
+add_executable(test_vr_setup tests/test_vr_setup.cpp src/vr_setup.cpp src/log.cpp)
+target_include_directories(test_vr_setup PRIVATE src)
+target_compile_definitions(test_vr_setup PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_compile_options(test_vr_setup PRIVATE /W4 /permissive- /utf-8 /EHsc)
+add_test(NAME vr_setup COMMAND test_vr_setup)
 
 # Step 6 tyre setter against a fake pit menu, plus a read-only check of the installed game file.
 add_executable(test_game_tyre tests/test_game_tyre.cpp src/game_tyre.cpp src/tyre_menu.cpp src/dpad_input.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp src/log.cpp)

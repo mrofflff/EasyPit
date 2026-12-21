@@ -574,6 +574,21 @@ namespace
         n.update(1000, true, false, false, false);
         n.update(4000, false, false, false, false);
         CHECK(std::fabs(n.seconds(9000) - 3.0f) < 0.001f);
+
+        // v0.49.1, Gateway 2026-12-21: the last stop's release is still set when the next stop's first fuel comes. The timer must
+        // not stop there; it runs through the repair to the real release.
+        pitmod::PitTimer s;
+        s.update(1000, true, true, false, true);    // box, the old release still set
+        s.update(1100, true, true, true, true);     // first fuel, release still the old one
+        CHECK(s.seconds(1100) >= 0);
+        s.update(5000, true, true, true, true);
+        CHECK(std::fabs(s.seconds(5000) - 3.9f) < 0.001f);   // still running
+        s.update(5100, true, true, true, false);    // the crew began this stop: the old release is gone
+        s.update(95000, true, true, true, false);   // repairing
+        CHECK(std::fabs(s.seconds(95000) - 93.9f) < 0.001f);
+        s.update(105000, true, true, true, true);   // the crew lets the car go
+        s.update(105100, false, true, false, true);
+        CHECK(std::fabs(s.seconds(200000) - 103.9f) < 0.001f);
     }
 
     // The ruler: ticks and numbers, and a number is hidden only where it touches the number of a sign.

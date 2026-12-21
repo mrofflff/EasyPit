@@ -107,7 +107,7 @@ namespace pitmod
         float seconds(uint64_t ms) const;   // < 0 = not started (or no stop yet)
 
     private:
-        bool m_in = false, m_started = false, m_done = false, m_first = false;
+        bool m_in = false, m_started = false, m_done = false, m_first = false, m_fresh = false;
         uint64_t m_from = 0, m_to = 0;
     };
 

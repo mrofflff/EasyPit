@@ -1,6 +1,7 @@
 // Offline unit tests for src/tyre_menu (Step 4). No framework: each CHECK prints on failure, exit code 1 if any failed.
 // Run with: ctest --preset release   (or build\Release\test_tyre_menu.exe)
 
+#include "after_stop.h"
 #include "tyre_menu.h"
 
 #include <cstdio>
@@ -866,8 +867,52 @@ namespace
         CHECK(f.press(Up, 1200, &ev) && ev.back().type == Type::fuel && ev.back().litres == 30);
     }
 
+    // v0.49.1: "no tyre change" once after every stop, only back on the track with no pit request and the game playing.
+    void after_stop()
+    {
+        using pitmod::AfterStop;
+        auto at = [](bool in_box, bool on_track, bool no_request, bool playing = true, bool active = true) {
+            AfterStop::Inputs i;
+            i.active = active;
+            i.in_box = in_box;
+            i.on_track = on_track;
+            i.no_request = no_request;
+            i.playing = playing;
+            return i;
+        };
+        {
+            AfterStop a;
+            CHECK(!a.update(at(false, true, true)));        // driving, never stopped: nothing
+            CHECK(!a.update(at(false, false, false)));      // in the pit lane with a request
+            CHECK(!a.update(at(true, false, false)));       // in the box
+            CHECK(!a.update(at(true, false, false)));
+            CHECK(!a.update(at(false, false, false)));      // driving out, the old request still there
+            CHECK(a.due());
+            CHECK(!a.update(at(false, true, false)));       // on the track, request not cleared yet
+            CHECK(!a.update(at(false, true, true, false))); // paused
+            CHECK(a.update(at(false, true, true)));         // now, once
+            CHECK(!a.update(at(false, true, true)));
+            CHECK(!a.due());
+        }
+        {
+            AfterStop a;                                    // a drive-in without a request (the crash stop) counts too
+            CHECK(!a.update(at(false, false, true)));
+            CHECK(!a.update(at(true, false, true)));
+            CHECK(!a.update(at(false, false, true)));
+            CHECK(a.update(at(false, true, true)));
+        }
+        {
+            AfterStop a;                                    // session over in the box: forgotten
+            CHECK(!a.update(at(true, false, true)));
+            CHECK(!a.update(at(false, true, true, true, false)));
+            CHECK(!a.due());
+            CHECK(!a.update(at(false, true, true)));
+        }
+    }
+
 int main()
 {
+    after_stop();
     fuel_after_tyre();
     fuel_own_amount();
     fuel_ignored_or_interrupted();

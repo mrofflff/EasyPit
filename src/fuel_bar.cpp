@@ -79,7 +79,11 @@ void pitmod::PitTimer::update(uint64_t ms, bool in_box, bool crew_known, bool wo
         m_started = true;
         m_from = ms;
     }
-    if (m_started && !m_done && (released || !in_box))
+    // v0.49.1: "released" is only believed once it was false in this stop. The crew's state of the last stop (the mod's release,
+    // or the crew's own end after a press) stays until the crew begins the new one, which can be after the first fuel.
+    if (in_box && !released)
+        m_fresh = true;
+    if (m_started && !m_done && ((released && m_fresh) || !in_box))
     {
         m_done = true;
         m_to = ms;

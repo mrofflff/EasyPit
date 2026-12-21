@@ -1,9 +1,9 @@
-"""Makes the players' zip: py -3 tools/make_release_zip.py <version> <out.zip> [<ReShade dinput8.dll>]
+"""Makes the players' zip: py -3 tools/make_release_zip.py <version> <out.zip>
 
-Takes the RELEASE add-on (build/Release/EasyPit.addon64, never the dev one) and the headset panel DLL of the same build
-(build/Release/EasyPitVR.dll, v0.38.0: Experimental in the release), ReShade's dinput8.dll from the game folder
-(it must say ReShade 6.6.2), the files in release/ (bat and ini with Windows line ends) and ReShade's licence from the
-fetched v6.6.2 source. Then it looks through everything in the zip for personal names and paths: any hit and the zip is deleted.
+v0.49.1: ReShade is no longer in the zip (players install the official ReShade with full add-on support themselves), so no
+dinput8.dll, ReShade.ini.default, setup bat or ReShade licence. The zip holds the RELEASE add-on (build/Release/EasyPit.addon64,
+never the dev one), release/README.txt (Windows line ends) and "VR (optional)/" with EasyPitVR.dll of the same build and a
+one-line note. Then it looks through everything in the zip for personal names and paths: any hit and the zip is deleted.
 The names to look for are your own: one per line in tools/personal_words.txt (not in git, see personal_words.txt.example).
 """
 import pathlib, re, subprocess, sys, zipfile
@@ -66,20 +66,11 @@ def main():
     vr = ROOT / "build" / "Release" / "EasyPitVR.dll"
     assert vr.stat().st_mtime >= addon.stat().st_mtime - 600, "EasyPitVR.dll is older than the add-on: build the release preset again"
     assert b"pitmod_vr_frame" in vr.read_bytes(), "EasyPitVR.dll does not export pitmod_vr_frame"
-    reshade = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else GAME / "dinput8.dll"
-    name, pver, fver = product(reshade)
-    assert name == "ReShade" and pver == "6.6.2", f"{reshade} is {name} {pver}"
-    assert b"AddonPath" in reshade.read_bytes(), "dinput8.dll is not the ReShade build with add-on support"
-    print(f"dinput8.dll: {name} {pver} ({fver}), add-on build")
-
     files = {
-        "dinput8.dll": reshade.read_bytes(),
         "EasyPit.addon64": addon.read_bytes(),
-        "EasyPitVR.dll": vr.read_bytes(),
-        "ReShade.ini.default": crlf((ROOT / "release" / "ReShade.ini.default").read_bytes()),
-        "EasyPit_setup.bat": crlf((ROOT / "release" / "EasyPit_setup.bat").read_bytes()),
-        "README.md": (ROOT / "release" / "README.md").read_bytes(),
-        "ReShade-LICENSE.txt": crlf((ROOT / "build" / "_deps" / "reshade-src" / "LICENSE.md").read_bytes()),
+        "README.txt": crlf((ROOT / "release" / "README.txt").read_bytes()),
+        "VR (optional)/EasyPitVR.dll": vr.read_bytes(),
+        "VR (optional)/READ ME.txt": b"Only for VR: see the VR part of README.txt (rename dxgi.dll to dinput8.dll, put EasyPitVR.dll next to EasyPit.addon64).\r\n",
     }
     hits = [h for n, d in files.items() for h in personal_hits(n, d)]
     hits += [f"name: {n}" for n in files if any(w.decode().lower() in n.lower() for w, _ in PERSONAL)]
@@ -89,7 +80,7 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for n, d in files.items():
-            info = zipfile.ZipInfo(n, date_time=(2026, 12, 19, 12, 0, 0))
+            info = zipfile.ZipInfo(n, date_time=(2026, 12, 21, 12, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             z.writestr(info, d)
@@ -97,7 +88,7 @@ def main():
     with zipfile.ZipFile(out) as z:
         back = [h for i in z.infolist() for h in personal_hits(i.filename, z.read(i))]
         for i in z.infolist():
-            print(f"  {i.filename:24} {i.file_size:>9} bytes")
+            print(f"  {i.filename:30} {i.file_size:>9} bytes")
     if back:
         out.unlink()
         print("PERSONAL TEXT FOUND in the zip, deleted:\n  " + "\n  ".join(back))

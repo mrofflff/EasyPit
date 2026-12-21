@@ -89,6 +89,13 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID reserved)
     case DLL_PROCESS_ATTACH:
         if (!reshade::register_addon(hModule))
             return FALSE;
+        {
+            // v0.49.2: stay in memory until the game has closed. Without this, on quit (ReShade 6.9.1) the last reference to us went
+            // when our timer thread ended inside on_destroy_runtime, and ReShade's call then returned into freed memory: crash on
+            // every quit. Pinned, a FreeLibrary does nothing; DllMain gets DLL_PROCESS_DETACH only when the process ends.
+            HMODULE self = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&DllMain), &self);
+        }
         pitmod::log::open(hModule);
         pitmod::log::line("EasyPit v%s loaded (ReShade add-on API %d)", AMS2PITMOD_VERSION, RESHADE_API_VERSION);
         pitmod::monitor::init();
@@ -100,6 +107,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD fdwReason, LPVOID reserved)
         reshade::register_overlay(nullptr, on_settings_overlay); // nullptr title = settings in the Add-ons tab
         break;
     case DLL_PROCESS_DETACH:
+        if (reserved != nullptr)
+        {
+            // The game is closing (pinned, this is the only way we get here). ReShade may already be torn down: no calls into it.
+            pitmod::monitor::shutdown(true);
+            pitmod::log::line("EasyPit unloaded (game closed)");
+            pitmod::log::close();
+            break;
+        }
         reshade::unregister_overlay(nullptr, on_settings_overlay);
         reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_runtime);
         reshade::unregister_event<reshade::addon_event::init_effect_runtime>(on_init_runtime);

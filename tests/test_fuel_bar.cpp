@@ -591,6 +591,34 @@ namespace
         CHECK(std::fabs(s.seconds(200000) - 103.9f) < 0.001f);
     }
 
+    // v0.49.4: a timed race: the ruler numbers are the race clock. 0:00 at 20.4 min of the 38.9 on the bar: ticks at clock minutes 0..20
+    // from the 0:00 tick to the left; a minute later (in the box) everything sits a minute further left.
+    void ruler_clock()
+    {
+        using pitmod::Ruler;
+        Ruler::Input in;
+        in.x0 = 0;
+        in.x1 = 690;
+        in.minutes = 38.9f;
+        in.char_w = in.sym_char_w = 8.6f;
+        const float ppm = 690 / 38.9f;
+        in.clock_at = 20.4f;
+        in.clock_x = in.ticks_to = 20.4f * ppm;
+        const Ruler r = Ruler::make(in);
+        CHECK(r.step == 1 && r.ticks.size() == 21 && r.labels.size() == 5);
+        CHECK(r.labels[0].minute == 0 && std::fabs((r.labels[1].x0 + r.labels[1].x1) * 0.5f - 15.4f * ppm) < 0.01f);   // "5" at 5 min left on the clock
+        Ruler::Input later = in;
+        later.clock_at = 19.4f;
+        later.clock_x = later.ticks_to = 19.4f * ppm;
+        const Ruler l = Ruler::make(later);
+        CHECK(std::fabs((l.labels[1].x0 + l.labels[1].x1) * 0.5f - 14.4f * ppm) < 0.01f);
+        // The clock past the tank (lots of race left): only the clock minutes that fit, 70 at the empty end would be 70 - 38.9.
+        Ruler::Input far = in;
+        far.clock_at = 70.0f;
+        far.clock_x = far.ticks_to = -1;
+        const Ruler fr = Ruler::make(far);
+        CHECK(!fr.labels.empty() && fr.labels.back().minute == 70 && fr.labels.front().minute >= 35);
+    }
     // The ruler: ticks and numbers, and a number is hidden only where it touches the number of a sign.
     void ruler()
     {
@@ -755,6 +783,7 @@ int main(int argc, char **argv)
     fuel_stopped_text();
     pit_timer();
     ruler();
+    ruler_clock();
     recorded_stops();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

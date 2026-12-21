@@ -113,7 +113,7 @@ pitmod::Ruler pitmod::Ruler::make(const Input &in)
         return r;
     const float ppm = w / in.minutes;
     const int last = static_cast<int>(std::floor(in.minutes + 1e-3f));
-    const float label_w = static_cast<float>(digits(last)) * in.char_w;
+    const float label_w = static_cast<float>(digits(in.clock_at >= 0.0f ? static_cast<int>(in.clock_at) : last)) * in.char_w;
     static constexpr int kSteps[][2] = {{1, 5}, {5, 10}, {5, 15}, {10, 30}, {15, 60}, {30, 60}, {30, 120}, {60, 240}};
     r.step = kSteps[std::size(kSteps) - 1][0];
     r.big_step = kSteps[std::size(kSteps) - 1][1];
@@ -126,7 +126,7 @@ pitmod::Ruler pitmod::Ruler::make(const Input &in)
         }
 
     // The numbers next to the signs, and "finish NN >".
-    if (in.flag_x >= 0.0f)
+    if (in.flag_x >= 0.0f && in.flag_min >= 0)
     {
         const float tw = static_cast<float>(digits(in.flag_min)) * in.sym_char_w;
         r.flag = {in.flag_x + in.flag_w + in.gap, in.flag_x + in.flag_w + in.gap + tw};
@@ -164,7 +164,7 @@ pitmod::Ruler pitmod::Ruler::make(const Input &in)
     }
     if (in.rain_x >= 0.0f)
     {
-        const float tw = static_cast<float>(digits(in.rain_min)) * in.sym_char_w;
+        const float tw = in.rain_min >= 0 ? static_cast<float>(digits(in.rain_min)) * in.sym_char_w : 0.0f;
         r.rain = {in.rain_x + in.rain_w + in.gap, in.rain_x + in.rain_w + in.gap + tw};
         const bool hits_flag = in.flag_x >= 0.0f && (touch(r.rain.x0, r.rain.x1, r.flag.x0, r.flag.x1, in.gap) ||
             touch(r.rain.x0, r.rain.x1, in.flag_x, in.flag_x + in.flag_w, in.gap));
@@ -182,9 +182,15 @@ pitmod::Ruler pitmod::Ruler::make(const Input &in)
         r.beyond = {in.x1 - tw, in.x1};
     }
 
-    for (int m = 0; m <= last; m += r.step)
+    // v0.49.4: a timed race: ticks at whole minutes of the race clock (0:00 at clock_at, counting up to the left); they move with the clock.
+    const bool clock_mode = in.clock_at >= 0.0f;
+    const int first = clock_mode ? std::max(0, static_cast<int>(std::ceil((in.clock_at - in.minutes) / static_cast<float>(r.step) - 1e-3f))) * r.step : 0;
+    const int end = clock_mode ? static_cast<int>(std::floor(in.clock_at + 1e-3f)) : last;
+    for (int m = first; m <= end; m += r.step)
     {
-        const float x = in.x0 + static_cast<float>(m) * ppm;
+        const float x = in.x0 + (clock_mode ? in.clock_at - static_cast<float>(m) : static_cast<float>(m)) * ppm;
+        if (clock_mode && x < in.x0 - 0.5f)
+            continue;
         if (in.ticks_to >= 0.0f && x > in.ticks_to + 0.5f)
             break;   // v0.45: past the clock's 0:00 (or the flag) the ruler is the last lap, not minutes
         const bool big = m % r.big_step == 0;

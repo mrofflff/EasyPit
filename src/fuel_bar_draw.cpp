@@ -316,19 +316,22 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         if (flag_l >= 0.0f && flag_l <= v.capacity)
         {
             in.flag_x = at_px(flag_l);
-            in.flag_min = static_cast<int>(std::floor(v.finish_minutes));
+            in.flag_min = v.clock_minutes >= 0.0f ? -1 : static_cast<int>(std::floor(v.finish_minutes));   // v0.49.4: no minute number on a clock ruler
         }
         char beyond[32] = "";
         if (flag_l > v.capacity)
         {
             in.finish_beyond = v.finish_minutes;
-            std::snprintf(beyond, sizeof(beyond), "finish %d >", static_cast<int>(std::floor(v.finish_minutes)));
+            if (v.clock_minutes >= 0.0f)
+                std::snprintf(beyond, sizeof(beyond), "finish >");   // v0.49.4: a clock ruler has no minutes-to-go
+            else
+                std::snprintf(beyond, sizeof(beyond), "finish %d >", static_cast<int>(std::floor(v.finish_minutes)));
             in.beyond_w = text_w(num, beyond);
         }
         if (rain_l >= 0.0f && rain_l <= v.capacity)
         {
             in.rain_x = at_px(rain_l);
-            in.rain_min = static_cast<int>(std::floor(v.rain_minutes));
+            in.rain_min = v.clock_minutes >= 0.0f ? static_cast<int>(std::floor(v.clock_minutes - v.rain_minutes)) : static_cast<int>(std::floor(v.rain_minutes));   // v0.49.4: the race clock at the rain
         }
         // v0.45: the race clock's 0:00 on the ruler; the minute ticks end there, the last lap runs on to the flag.
         const float lap_size = 13.0f * s;
@@ -342,6 +345,7 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         }
         else if (in.flag_x >= 0.0f)
             in.ticks_to = in.flag_x;   // a lap race: minutes up to the flag, nothing over the white box
+        in.clock_at = v.clock_minutes;   // v0.49.4: a timed race: the numbers are the race clock
         const Ruler r = Ruler::make(in);
         for (const Ruler::Tick &t : r.ticks)
         {
@@ -370,15 +374,21 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         {
             dl->AddLine(ImVec2(in.rain_x, b0.y - 3.0f * s), ImVec2(in.rain_x, b1.y), col(kWhite, a * 0.9f), line);
             rain_sign(dl, in.rain_x, b0.y - 2.0f * s, s, a);
-            std::snprintf(n, sizeof(n), "%d", in.rain_min);
-            text_left(dl, num, r.rain.x0, num_y, col(kBlue, a), n);
+            if (in.rain_min >= 0)
+            {
+                std::snprintf(n, sizeof(n), "%d", in.rain_min);
+                text_left(dl, num, r.rain.x0, num_y, col(kBlue, a), n);
+            }
         }
         if (in.flag_x >= 0.0f)
         {
             dl->AddLine(ImVec2(in.flag_x, b0.y - 3.0f * s), ImVec2(in.flag_x, b1.y), col(kWhite, a * 0.9f), line);
             finish_sign(dl, in.flag_x, b0.y - 3.0f * s, s, a);
-            std::snprintf(n, sizeof(n), "%d", in.flag_min);
-            text_left(dl, num, r.flag.x0, num_y, col(kWhite, a), n);
+            if (in.flag_min >= 0)
+            {
+                std::snprintf(n, sizeof(n), "%d", in.flag_min);
+                text_left(dl, num, r.flag.x0, num_y, col(kWhite, a), n);
+            }
         }
         if (beyond[0] != '\0')
             text_left(dl, num, r.beyond.x0, num_y, col(kWhite, a), beyond);

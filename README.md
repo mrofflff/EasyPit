@@ -1,6 +1,6 @@
 # EasyPit
 
-ReShade 6.6.2 add-on for Automobilista 2 (builds 1.7.0.25, 1.7.0.24 and 1.6.9.96), single player only.
+ReShade add-on (needs ReShade with full add-on support) for Automobilista 2 (builds 1.7.0.25, 1.7.0.24 and 1.6.9.96), single player only.
 
 What it does: a tyre menu on the wheel's D-pad when you request a pit stop, a fuel bar in the pit box that shows how much fuel
 reaches the flag, and a pit button that ends the stop early once the tyres are done. To install it, use the release zip and its

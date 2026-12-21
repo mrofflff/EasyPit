@@ -10,6 +10,8 @@ The mod reads the game's shared memory and, for the tyre and fuel choice and the
 running game (only in single-player sessions, only on game builds it knows or has checked). No game files or game code are in
 this repository, only addresses, byte checks and hashes. Not affiliated with Reiza Studios or ReShade.
 
+Made with AI assistance (Claude). Every feature was tested by hand in real races.
+
 Licence: MIT (see `LICENSE`). ReShade (BSD 3-clause) and Dear ImGui (MIT) are fetched at build time and not part of this repository.
 
 ## Build (Windows, VS 2022 Build Tools + CMake 3.24+, git on PATH)

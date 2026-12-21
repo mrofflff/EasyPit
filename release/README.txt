@@ -21,13 +21,14 @@ In the car
 - Set your buttons in Home > Add-ons > EasyPit > Controls.
 
 VR (optional, experimental)
+Tested with SteamVR (OpenVR) only. OpenXR (for example OpenComposite or another OpenXR runtime) is not tested yet.
 ---------------------------
 1. In the game (flat screen): Home > Add-ons > EasyPit > Work in progress > "Set up ReShade for VR", then restart.
    (In VR, SteamVR loads Windows' own dxgi.dll first, so ReShade must be dinput8.dll. The button renames
    ReShade's dxgi.dll to dinput8.dll; it works for flat screen too. Undo renames it back.)
    If the button can't do it: rename dxgi.dll to dinput8.dll in the game folder yourself.
-2. Tick "Show the pit menu in the VR headset" in the same tab. EasyPit then writes its VR helper file
-   EasyPitVR.dll (it draws the panel in the headset) next to EasyPit.addon64 by itself.
+2. The button also ticks "Show the pit menu in the VR headset" (same tab). In VR, EasyPit then writes its VR helper
+   file EasyPitVR.dll (it draws the panel in the headset) next to EasyPit.addon64 by itself. Move the menu with the sliders there.
 Warning: if you run ReShade's setup again later, it puts a dxgi.dll back next to dinput8.dll and the game
 won't start: delete that new dxgi.dll.
 

@@ -157,7 +157,8 @@ namespace
         bool hide_wheel_buttons = true;      // the game does not see the wheel buttons that move our menu while it is open
         unsigned int menu_bottom_px = pitmod::tyre_menu_draw::kBottomPx;      // the same for the tyre menu
         bool vr_panel = false;               // Experimental: the bar and the menu in the headset (EasyPitVR.dll), off by default
-        int vr_menu_x_cm = 0, vr_menu_y_cm = -45, vr_menu_z_cm = 90;   // where the tyre menu is in VR, from the eyes at the last SteamVR recentre
+        int vr_menu_x_cm = -25, vr_menu_y_cm = 0, vr_menu_z_cm = 85;  // where the tyre menu is in VR, from the eyes at the last SteamVR recentre;
+                                                                    // v0.49.3: left of the middle at eye height, as on the flat screen (was 0 / -45 / 90)
         // v0.38.0/v0.39.0, work in progress: the driver's own tyre layout (cross, row, 2 + 2, all 6, custom), off by default.
         bool custom_layout = false;
         pitmod::TyreLayout tyre_layout;
@@ -3544,11 +3545,20 @@ namespace
             reshade::set_config_value(nullptr, kSection, "VRPanel", g_settings.vr_panel);
             pitmod::log::line("VR panel %s in the Add-ons tab", g_settings.vr_panel ? "enabled" : "disabled");
         }
-        help("The fuel bar straight ahead, the tyre menu where you set it below (from your eyes at the last SteamVR recentre).");
+        help("The fuel bar straight ahead, the tyre menu where you set it below (from your eyes at the last SteamVR recentre).\nTested with SteamVR (OpenVR) only. OpenXR (for example OpenComposite) is not tested yet.");
         // v0.49.1 (vr_setup.h): in VR ReShade has to be dinput8.dll. One click renames it; nothing is deleted.
         static std::string vr_setup_text;
         if (ImGui::Button("Set up ReShade for VR"))
+        {
             vr_setup_text = pitmod::vr_setup::run(false);
+            // v0.49.3: the set-up also turns the headset panel on (the player wants VR: no second box to find).
+            if (vr_setup_text.rfind("Done", 0) == 0 && !g_settings.vr_panel)
+            {
+                g_settings.vr_panel = true;
+                reshade::set_config_value(nullptr, kSection, "VRPanel", true);
+                pitmod::log::line("VR panel enabled by \"Set up ReShade for VR\"");
+            }
+        }
         ImGui::SameLine();
         if (ImGui::Button("Undo##vrsetup"))
             vr_setup_text = pitmod::vr_setup::run(true);

@@ -3,7 +3,7 @@
 # Dev (testing features):  cmake --preset vs2022-x64-dev  &&  cmake --build --preset dev      ->  build-dev\Release\EasyPit_dev.addon64
 cmake_minimum_required(VERSION 3.24)
 
-project(EasyPit VERSION 1.0.0 LANGUAGES CXX RC)
+project(EasyPit VERSION 1.1.0 LANGUAGES CXX RC)
 
 # OFF: the release for players, without any testing feature (no Testing tab, debug panels, recorder, crew loggers, pictures, memory hunt).
 # ON: the dev build with all of them; it shows "-dev" in its version. Every target of the build folder gets PITMOD_DEV=0 or 1.
@@ -47,6 +47,10 @@ add_library(EasyPit SHARED
     src/crew_stop.cpp
     src/fuel_count.cpp
     src/rear_tyres.cpp
+    src/repair_control.cpp
+    src/pit_signals.cpp
+    src/damage_draw.cpp
+    src/button_widget.cpp
     src/fuel_bar.cpp
     src/fuel_bar_draw.cpp
     src/fuel_model.cpp
@@ -66,14 +70,16 @@ add_library(EasyPit SHARED
     src/tyre_menu.cpp
     src/tyre_menu_draw.cpp
     src/tyre_names.cpp
+    src/vr_draw.cpp
+    src/vr_layout.cpp
     src/vr_setup.cpp
     src/wheel_layout.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/version.rc"
 )
 
-# Testing only: memory hunt, recorder, pit stop pictures, damage log (v0.48.1). Not in the release at all.
+# Testing only: memory hunt, recorder, pit stop pictures, damage log (v0.48.1), the log of the pit entry signals (v1.1.5). Not in the release at all.
 if(PITMOD_DEV_BUILD)
-    target_sources(EasyPit PRIVATE src/mem_hunt.cpp src/recorder.cpp src/pit_shots.cpp src/shot_camera.cpp src/damage_log.cpp)
+    target_sources(EasyPit PRIVATE src/mem_hunt.cpp src/recorder.cpp src/pit_shots.cpp src/shot_camera.cpp src/damage_log.cpp src/pit_signal_log.cpp)
 endif()
 
 target_link_libraries(EasyPit PRIVATE reshade::headers imgui::headers ams2::shared_memory windowscodecs ole32 dinput8 dxguid bcrypt version)
@@ -179,6 +185,12 @@ target_include_directories(test_layout PRIVATE src)
 target_compile_options(test_layout PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME layout COMMAND test_layout)
 
+# v1.1.11: where the boxes are in the headset.
+add_executable(test_vr_layout tests/test_vr_layout.cpp src/vr_layout.cpp)
+target_include_directories(test_vr_layout PRIVATE src)
+target_compile_options(test_vr_layout PRIVATE /W4 /permissive- /utf-8 /EHsc)
+add_test(NAME vr_layout COMMAND test_vr_layout)
+
 # Step 9: the race minute of the next rain.
 add_executable(test_rain_forecast tests/test_rain_forecast.cpp src/rain_forecast.cpp)
 target_include_directories(test_rain_forecast PRIVATE src)
@@ -198,6 +210,14 @@ target_include_directories(test_damage_log PRIVATE src)
 target_compile_options(test_damage_log PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME damage_log COMMAND test_damage_log)
 
+# v1.1.5, test PL1: the read-only log of what the game knows on the way into the pits.
+add_executable(test_pit_signals tests/test_pit_signals.cpp src/pit_signals.cpp src/pit_signal_log.cpp src/log.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp)
+target_include_directories(test_pit_signals PRIVATE src)
+target_link_libraries(test_pit_signals PRIVATE bcrypt version)
+target_compile_definitions(test_pit_signals PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_compile_options(test_pit_signals PRIVATE /W4 /permissive- /utf-8 /EHsc)
+add_test(NAME pit_signals COMMAND test_pit_signals)
+
 # Which moments of a pit stop get a picture.
 add_executable(test_pit_shots tests/test_pit_shots.cpp src/pit_shots.cpp)
 target_include_directories(test_pit_shots PRIVATE src)
@@ -210,8 +230,14 @@ target_include_directories(test_rear_tyres PRIVATE src)
 target_compile_options(test_rear_tyres PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME rear_tyres COMMAND test_rear_tyres)
 
+# v1.1.0: which repairs the driver wants, and where that may work.
+add_executable(test_repair_control tests/test_repair_control.cpp src/repair_control.cpp src/tyre_menu.cpp src/dpad_input.cpp)
+target_include_directories(test_repair_control PRIVATE src)
+target_compile_options(test_repair_control PRIVATE /W4 /permissive- /utf-8 /EHsc)
+add_test(NAME repair_control COMMAND test_repair_control)
+
 # Step 10: the pit crew listener, with a fake crew and the installed game file.
-add_executable(test_crew_log tests/test_crew_log.cpp src/crew_log.cpp src/damage_log.cpp src/other_crews.cpp src/crew_stop.cpp src/fuel_count.cpp src/rear_tyres.cpp src/game_tyre.cpp src/tyre_menu.cpp src/dpad_input.cpp src/log.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp)
+add_executable(test_crew_log tests/test_crew_log.cpp src/crew_log.cpp src/repair_control.cpp src/damage_log.cpp src/other_crews.cpp src/crew_stop.cpp src/fuel_count.cpp src/rear_tyres.cpp src/game_tyre.cpp src/tyre_menu.cpp src/dpad_input.cpp src/log.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp)
 target_include_directories(test_crew_log PRIVATE src)
 target_link_libraries(test_crew_log PRIVATE bcrypt version)
 target_compile_definitions(test_crew_log PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -227,7 +253,7 @@ target_compile_options(test_game_probe PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME game_probe COMMAND test_game_probe)
 
 # Draws the fuel bar from a recording into PNG files, without the game: preview.exe <recording.csv> <folder>
-add_executable(preview tools/preview.cpp src/layout.cpp src/layout_edit.cpp src/fuel_bar.cpp src/fuel_bar_draw.cpp src/fuel_model.cpp src/tyre_menu.cpp src/tyre_menu_draw.cpp src/dpad_input.cpp src/binds_draw.cpp src/wheel_layout.cpp src/input_state.cpp src/dpad_filter.cpp
+add_executable(preview tools/preview.cpp src/layout.cpp src/layout_edit.cpp src/fuel_bar.cpp src/fuel_bar_draw.cpp src/fuel_model.cpp src/tyre_menu.cpp src/tyre_menu_draw.cpp src/dpad_input.cpp src/binds_draw.cpp src/damage_draw.cpp src/button_widget.cpp src/vr_draw.cpp src/vr_layout.cpp src/wheel_layout.cpp src/input_state.cpp src/dpad_filter.cpp
     ${IMGUI_INCLUDE_DIR}/imgui.cpp ${IMGUI_INCLUDE_DIR}/imgui_draw.cpp ${IMGUI_INCLUDE_DIR}/imgui_tables.cpp
     ${IMGUI_INCLUDE_DIR}/imgui_widgets.cpp ${IMGUI_INCLUDE_DIR}/backends/imgui_impl_dx11.cpp)
 target_include_directories(preview PRIVATE src tests)
@@ -243,7 +269,7 @@ target_compile_definitions(recording_to_csv PRIVATE _CRT_SECURE_NO_WARNINGS WIN3
 target_compile_options(recording_to_csv PRIVATE /W4 /permissive- /utf-8 /EHsc)
 
 # The headset panel (VR plan A): its own DLL with its own ImGui, see src/vr_panel.h. Installed next to the add-on.
-add_library(EasyPitVR SHARED src/vr_panel.cpp src/layout.cpp src/fuel_bar.cpp src/fuel_bar_draw.cpp src/fuel_model.cpp src/tyre_menu.cpp
+add_library(EasyPitVR SHARED src/vr_panel.cpp src/vr_layout.cpp src/damage_draw.cpp src/button_widget.cpp src/layout.cpp src/fuel_bar.cpp src/fuel_bar_draw.cpp src/fuel_model.cpp src/tyre_menu.cpp
     src/tyre_menu_draw.cpp src/dpad_input.cpp
     ${IMGUI_INCLUDE_DIR}/imgui.cpp ${IMGUI_INCLUDE_DIR}/imgui_draw.cpp ${IMGUI_INCLUDE_DIR}/imgui_tables.cpp
     ${IMGUI_INCLUDE_DIR}/imgui_widgets.cpp ${IMGUI_INCLUDE_DIR}/backends/imgui_impl_dx11.cpp)

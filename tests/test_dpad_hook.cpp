@@ -266,6 +266,30 @@ namespace
         n = 4;
         CHECK(events(f, e, &n) == S_OK && e[0].dwData == 0x80);
 
+        // v1.1.1: the Auto damage button (4) has a switch of its own.
+        press(f, {});
+        hook::set_buttons({{0x346E0005, {5, 7, 8, 6, 4}, 1u << 4}});
+        const auto sees_4_and_5 = [&](bool menu, bool damage) {
+            DIJOYSTATE2 two, got;
+            std::memset(&two, 0, sizeof(two));
+            std::memset(two.rgdwPOV, 0xFF, sizeof(two.rgdwPOV));
+            std::memcpy(f.state, &two, sizeof(two));
+            CHECK(read(f, sizeof(got), &got) == S_OK);       // let go first
+            hook::set_filtering(false, now(), menu, damage);
+            two.rgbButtons[3] = two.rgbButtons[4] = 0x80;
+            std::memcpy(f.state, &two, sizeof(two));
+            CHECK(read(f, sizeof(got), &got) == S_OK);
+            return (sees(got, 4) ? 1 : 0) + (sees(got, 5) ? 2 : 0);
+        };
+        CHECK(sees_4_and_5(false, false) == 3);              // driving: both are the game's
+        CHECK(sees_4_and_5(true, false) == 1 && sees_4_and_5(false, true) == 2 && sees_4_and_5(true, true) == 0);
+        hook::set_filtering(false, now(), false, false);     // the box is gone while 4 is held: hidden until it is let go
+        {
+            DIJOYSTATE2 got;
+            CHECK(read(f, sizeof(got), &got) == S_OK && !sees(got, 4));
+        }
+        CHECK(sees_4_and_5(false, false) == 3);
+
         // Two buttons for one direction.
         hook::set_buttons({{0x346E0005, {5, 7, 8, 6, 20, 0, 0, 21}}});
         hook::set_filtering(false, now(), true);

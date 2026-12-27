@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-bool pitmod::layout_edit::handle(const char *id, const char *name, layout::Element &e, layout::Rect rect, bool *dropped)
+bool pitmod::layout_edit::handle(const char *id, const char *name, layout::Element &e, layout::Rect rect, const layout::Grid &grid, bool *dropped)
 {
     *dropped = false;
     if (rect.empty())
@@ -42,7 +42,7 @@ bool pitmod::layout_edit::handle(const char *id, const char *name, layout::Eleme
         if (active && moving)
         {
             const layout::Element before = e;
-            layout::move_to(e, {mouse.x - grab.x, mouse.y - grab.y, rect.w, rect.h}, screen);
+            layout::move_to(e, layout::snap({mouse.x - grab.x, mouse.y - grab.y, rect.w, rect.h}, screen, grid), screen);
             changed = !(e == before);
         }
         if (ImGui::IsItemDeactivated())
@@ -88,6 +88,46 @@ bool pitmod::layout_edit::settings(const char *id, const char *name, layout::Ele
     return changed;
 }
 
+void pitmod::layout_edit::draw_grid(const layout::Grid &grid, const layout::Rect *elements, int count)
+{
+    if (!grid.on)
+        return;
+    const layout::Size screen{ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y};
+    layout::Centred lit;
+    for (int i = 0; i < count; ++i)
+        if (!elements[i].empty())
+        {
+            const layout::Centred c = layout::centred(elements[i], screen);
+            lit.x = lit.x || c.x;
+            lit.y = lit.y || c.y;
+        }
+    ImDrawList *dl = ImGui::GetBackgroundDrawList(nullptr);
+    const float step = static_cast<float>(layout::grid_line_step(grid.px)), mx = screen.w * 0.5f, my = screen.h * 0.5f;
+    const ImU32 thin = IM_COL32(255, 255, 255, 38), middle = IM_COL32(255, 255, 255, 130), on_it = IM_COL32(255, 210, 60, 255);
+    const auto upright = [&](float x, ImU32 c, float w) { dl->AddLine(ImVec2(x, 0.0f), ImVec2(x, screen.h), c, w); };
+    const auto level = [&](float y, ImU32 c, float w) { dl->AddLine(ImVec2(0.0f, y), ImVec2(screen.w, y), c, w); };
+    for (float d = step; d < mx; d += step)
+        upright(mx - d, thin, 1.0f), upright(mx + d, thin, 1.0f);
+    for (float d = step; d < my; d += step)
+        level(my - d, thin, 1.0f), level(my + d, thin, 1.0f);
+    upright(mx, lit.x ? on_it : middle, 2.0f);
+    level(my, lit.y ? on_it : middle, 2.0f);
+}
+
+bool pitmod::layout_edit::grid_settings(layout::Grid &grid)
+{
+    bool save = ImGui::Checkbox("Grid", &grid.on);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_None))
+        ImGui::SetTooltip("%s", "On: boxes jump from line to line, also exactly to the middle of the screen (its line turns yellow).\nOff: move them freely.");
+    if (grid.on)
+    {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+        ImGui::SliderInt("Grid size", &grid.px, layout::kMinGrid, layout::kMaxGrid, "%d px", ImGuiSliderFlags_AlwaysClamp);
+        save = ImGui::IsItemDeactivatedAfterEdit() || save;
+    }
+    return save;
+}
+
 pitmod::FuelBar::View pitmod::layout_edit::sample_fuel()
 {
     FuelBar::View v;
@@ -101,7 +141,7 @@ pitmod::FuelBar::View pitmod::layout_edit::sample_fuel()
     v.now.green_above = 50;
     v.now.zone = FuelModel::Zone::yellow;
     v.finish_at = 49;
-    v.flag_at = 50;          // v0.41: the flag where the green starts, the white box after it
+    v.flag_at = 49;          // the flag, then the margin (v1.1.21), then the white box
     v.finish_box_from = 50;
     v.finish_box_to = 53;
     v.rain_at = 30;

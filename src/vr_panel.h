@@ -1,15 +1,17 @@
-// EasyPit: the fuel bar and the tyre menu in the headset (VR plan A).
+// EasyPit: the fuel bar, the tyre menu and (v1.1.11) the damage box in the headset (VR plan A).
 //
 // A small DLL of its own (EasyPitVR.dll, next to the add-on) draws them with its own Dear ImGui into a D3D11 texture and shows
-// it as a SteamVR overlay, fixed low in front of the driver. Its own DLL because the add-on's ImGui is ReShade's, which can not draw
+// each as a SteamVR overlay where the driver put it (vr_layout.h, the VR tab). Its own DLL because the add-on's ImGui is ReShade's, which can not draw
 // into a texture of ours. The add-on loads it only when the box is on and SteamVR is already in the game, and calls it only from its
 // timer thread (the one that runs while the game shows its picture in the headset). The DLL never loads SteamVR itself.
 #pragma once
 
+#include "damage_draw.h"
 #include "fuel_bar.h"
 #include "layout.h"
 #include "tyre_menu.h"
 #include "tyre_menu_draw.h"
+#include "vr_layout.h"
 
 namespace pitmod::vr_panel
 {
@@ -20,12 +22,12 @@ namespace pitmod::vr_panel
         tyre_menu_draw::Result result = tyre_menu_draw::Result::preview;
         const char *ok_note = "";
         const char *tyres_now = "";
-        float alpha_bar = 0.9f, alpha_menu = 0.9f;
+        float alpha_bar = 0.9f, alpha_menu = 0.9f, alpha_damage = damage_draw::kBoxAlpha;
         float dt = 1.0f / 30;                   // seconds since the last frame
-        // Where the tyre menu is, from the eyes at the last recentre (the fuel bar is fixed straight ahead).
-        float menu_x_m = 0.0f;                  // left (-) or right (+)
-        float menu_y_m = -0.45f;                // down (-) or up (+)
-        float menu_z_m = 0.9f;                  // ahead
+        damage_draw::Switch damage;             // the damage box; not visible = none
+        double time = 0;                        // seconds, for its blinking
+        vr_layout::Layout places;
+        int marked = -1;                        // the VR tab is open: this box gets an outline and its name; -1 = none
     };
 
     // Results, for the log.

@@ -36,6 +36,7 @@ namespace pitmod::game_tyre
 {
     // The game's tyre numbers (dev notes, Step 5).
     enum GameTyre : int { tyre_none = 0, tyre_hard = 1, tyre_medium = 2, tyre_soft = 3, tyre_inter = 4, tyre_wet = 5, tyre_extreme = 6, tyre_auto = 7 };
+    inline constexpr int tyre_keep = -2;             // request_set: the tyre the pit request has when the game gets to it (only the fuel changes)
     const char *tyre_name(int id);
     int tyre_from_request(uint8_t change, uint8_t tyre_bit);   // pit request bytes -> tyre number
     int to_game(Compound c);

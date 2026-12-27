@@ -231,6 +231,7 @@ namespace
         CHECK(std::string_view(kActionNames[kConfirmAction]) == "Confirm" && std::string_view(kActionNames[kBoxAction + 5]) == "Box 6");
         DeviceButtons b{};
         b[kConfirmAction][0] = 20;
+        b[kDamageAction][0] = 41;
         b[kMoveRightAction][0] = 21;
         b[kMoveLeftAction][0] = 22;
         b[kBoxAction + 1][1] = 40;
@@ -246,9 +247,9 @@ namespace
             t.update(held({21}), now);
             t.update({}, now + 5);
         }
-        t.update(held({40, 22}), 1200);
+        t.update(held({40, 22, 41}), 1200);
         o = w.update(t, b);
-        CHECK(o.count[kMoveRightAction] == 3 && o.count[kMoveLeftAction] == 1 && o.count[kBoxAction + 1] == 1 && o.count[kConfirmAction] == 0);
+        CHECK(o.count[kMoveRightAction] == 3 && o.count[kMoveLeftAction] == 1 && o.count[kBoxAction + 1] == 1 && o.count[kConfirmAction] == 0 && o.count[kDamageAction] == 1);
         CHECK(o.menu == 0 && !o.pit);
         o = w.update(t, b);
         CHECK(o.count[kMoveRightAction] == 0 && o.count[kMoveLeftAction] == 0 && o.count[kBoxAction + 1] == 0);   // held: one press
@@ -379,10 +380,15 @@ namespace
         CHECK(r.slot[pitmod::kConfirmAction][0].button == 0 && r.slot[pitmod::kBoxAction][0].button == 0 && r.slot[pitmod::kMoveRightAction][0].button == 0);
         // Nothing remembered: the cross goes back to the D-pad, the pit button stays.
         pitmod::Binds with_pit = es;
+        with_pit.slot[pitmod::kDamageAction][0] = {moza, 15};
         with_pit.slot[pitmod::kConfirmAction][0] = {moza, 14};
         const pitmod::Binds kept = with_pit.reset(pitmod::Binds{});
         CHECK(kept.slot[0][0].button == 0 && kept.slot[3][0].button == 0 && kept.slot[pitmod::kConfirmAction][0].button == 0);
         CHECK(kept.slot[pitmod::kPitAction] == es.slot[pitmod::kPitAction]);
+        // v1.1.0: Auto damage keeps its button in a reset, unless the menu gets that one back.
+        CHECK(kept.slot[pitmod::kDamageAction][0] == (pitmod::Bind{moza, 15}));
+        now.slot[pitmod::kDamageAction][0] = got.slot[pitmod::kPitAction][1];
+        CHECK(now.reset(got).slot[pitmod::kDamageAction][0].button == 0 && now.reset(got).has_pit());
         // Nothing remembered and no pit button: all empty (the tab then says "Set your pit button").
         CHECK(pitmod::Binds{}.reset(pitmod::Binds{}) == pitmod::Binds{} && !pitmod::Binds{}.reset(pitmod::Binds{}).has_pit());
     }

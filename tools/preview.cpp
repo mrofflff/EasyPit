@@ -1,5 +1,5 @@
 // Draws the fuel bar without the game: made-up examples and the pit stops of a recording, as PNG files.
-// Run: preview.exe <recording.csv> <output folder>     (uses the Windows software renderer, no window)
+// Run: preview.exe <recording.csv, or "estimate" for only the ESTIMATE pictures> <output folder>     (uses the Windows software renderer, no window)
 #include <d3d11.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -15,9 +15,13 @@
 #include <imgui.h>
 #include <backends/imgui_impl_dx11.h>
 
+#include "tab_draw.h"
+#include "fuel_bar.h"
 #include "binds_draw.h"
+#include "damage_draw.h"
 #include "fuel_bar_draw.h"
 #include "tyre_menu_draw.h"
+#include "vr_draw.h"
 #include "layout_edit.h"
 #include "recording_csv.h"
 
@@ -261,12 +265,19 @@ namespace
         bool repair = false;           // v0.48.0: REPAIRING (FuelBar::set_repair), after the hint
         float repair_s = -1;
         bool repair_pressed = false, repair_message = false;
+        float extra_laps = 1;          // v1.1.21: "Extra fuel after the finish"
+        bool margin = true;            // "Safety margin"
+        float crew = -1;               // litres the crew was told, < 0 = not known
     };
     pitmod::FuelBar::View race(const Race &r, const wchar_t *name)
     {
         pitmod::FuelModel m;
         pitmod::FuelBar b;
         pitmod::FuelModel::Sample s;
+        pitmod::FuelModel::Settings set;
+        set.cooldown_laps = r.extra_laps;
+        set.safety_margin = r.margin;
+        m.set_settings(set);
         s.session = 5;
         s.race_state = 1;
         s.track_len = 5000;
@@ -304,11 +315,14 @@ namespace
             clock();
             m.update(s);
             b.update(m, s, rain, false);
+            b.set_crew_litres(r.crew);
             s.fuel = r.fuel;
         }
         b.set_hint(r.hint, r.ready);
         b.set_repair(r.repair, r.repair_s, r.repair_pressed, r.repair_message);
         b.set_stop_time(r.stop_s);
+        if (name == nullptr)
+            return b.view();
         shot(b.view(), name, r.blink_off);
         if (r.zoom_box && b.view().finish_box_to > 0)
         {
@@ -323,6 +337,75 @@ namespace
             std::wprintf(L"%s: %s\n", z.c_str(), save_zoom(g_folder + L"\\" + z + L".png", bx, by, bw, 28 + 44 + 6, 4) ? L"saved" : L"FAILED");
         }
         return b.view();
+    }
+
+    // v1.1.9: ESTIMATE under the laps of fuel, in the states that put something near it. Flat at 1080p and as the VR panel (960 x 960,
+    // the bar at the top, as vr_panel.cpp draws it). One lap and a bit driven: an estimate; three: measured, no box.
+    struct Look { Race r; const wchar_t *name; bool raining; };
+    void both_looks(const wchar_t *prefix, const std::vector<Look> &looks);
+    void estimate_shots()
+    {
+        both_looks(L"fuel_estimate_v1.1.9_", {
+            {{.fuel = 30, .left_s = 795, .stop_s = 6.4f, .driven = 1.2}, L"in_the_box", false},
+            {{.fuel = 30, .left_s = 795, .rain_in = 6.02f, .stop_s = 6.4f, .driven = 1.2}, L"in_the_box_rain", false},
+            {{.fuel = 24, .left_s = 1500, .rain_in = 13.0f, .stop_s = 6.4f, .driven = 1.2}, L"rain_sign_in_the_middle", false},
+            {{.fuel = 40, .laps = 9, .stop_s = 9.1f, .driven = 1.2}, L"flag_in_the_middle", false},
+            {{.fuel = 30, .left_s = 795, .rain_in = 6.02f, .driven = 1.2}, L"no_stop_time", true},
+            {{.fuel = 41, .left_s = 1080, .hint = "Pit button: stop the fuel and go", .ready = true, .stop_s = 4.1f, .driven = 1.2}, L"pit_button", false},
+            {{.fuel = 41, .left_s = 1080, .hint = "Fuel stopped, changing tyres, 8 s left", .stop_s = 12.7f, .driven = 1.2}, L"fuel_stopped", false},
+            {{.fuel = 52, .laps = 40, .stop_s = 21.8f, .driven = 1.2}, L"finish_beyond_the_tank", false},
+            {{.fuel = 30, .left_s = 795, .stop_s = 6.4f}, L"measured_no_box", false}});
+    }
+    // v1.1.21: the safety margin after the flag, then the white box.
+    void margin_shots()
+    {
+        both_looks(L"fuel_margin_v1.1.22_", {
+            {{.fuel = 24, .left_s = 795, .stop_s = 6.4f, .driven = 1.2}, L"estimate", false},
+            {{.fuel = 24, .left_s = 795, .stop_s = 6.4f}, L"clean_lap", false},
+            {{.fuel = 14, .capacity = 97, .left_s = 795, .stop_s = 6.4f}, L"clean_lap_97_l_tank", false},
+            {{.fuel = 24, .left_s = 795, .stop_s = 6.4f, .driven = 1.2, .margin = false}, L"margin_off", false},
+            {{.fuel = 24, .left_s = 795, .stop_s = 6.4f, .driven = 1.2, .extra_laps = 0}, L"checkered_flag", false},
+            {{.fuel = 36, .left_s = 795, .stop_s = 14.4f, .driven = 1.2}, L"estimate_fuel_past_the_margin", false},
+            {{.fuel = 24, .laps = 12, .stop_s = 6.4f, .driven = 1.2}, L"lap_race", false},
+            {{.fuel = 24, .left_s = 795, .rain_in = 6.02f, .stop_s = 6.4f, .driven = 1.2}, L"rain", false},
+            {{.fuel = 24, .left_s = 795, .stop_s = 6.4f, .driven = 1.2, .crew = 24}, L"crew_told_at_the_request", false},
+            {{.fuel = 14, .capacity = 40, .stop_s = 6.4f, .driven = 1.2}, L"short_fuel", false},
+            {{.fuel = 14, .capacity = 40, .stop_s = 6.4f, .driven = 1.2, .margin = false}, L"short_fuel_margin_off", false},
+            {{.fuel = 14, .capacity = 40, .rain_in = 11.0f, .stop_s = 6.4f, .driven = 1.2}, L"short_fuel_rain_near", false},
+            {{.fuel = 25, .capacity = 40, .stop_s = 6.4f, .driven = 1.2}, L"short_fuel_reached", false},
+            {{.fuel = 5, .capacity = 58, .stop_s = 6.4f, .driven = 1.2}, L"short_fuel_flag_on_the_bar", false}});
+    }
+    void both_looks(const wchar_t *prefix, const std::vector<Look> &looks)
+    {
+        const float grey[4] = {0.30f, 0.33f, 0.36f, 1.0f};
+        for (const auto &l : looks)
+        {
+            pitmod::FuelBar::View v = race(l.r, nullptr);
+            v.raining = l.raining;
+            for (const bool vr : {false, true})
+            {
+                const pitmod::layout::Element at = vr ? pitmod::layout::Element{.x = 0.5f, .y = 0.0f, .scale = 1.0f, .alpha = pitmod::fuel_bar_draw::kAlpha} : g_fuel_at;
+                const ImVec2 screen = vr ? ImVec2(960, 960) : ImVec2(static_cast<float>(kW), static_cast<float>(kH));
+                pitmod::layout::Rect r;
+                for (int i = 0; i < 80 || std::fmod(static_cast<float>(ImGui::GetTime()), 0.5f) >= 0.3f; ++i)
+                {
+                    ImGui::GetIO().DeltaTime = 1.0f / 60;
+                    ImGui_ImplDX11_NewFrame();
+                    ImGui::GetIO().DisplaySize = screen;
+                    ImGui::NewFrame();
+                    r = pitmod::fuel_bar_draw::draw(i < 20 ? pitmod::FuelBar::View{} : v, at, vr ? 0.0f : 300.0f);
+                    ImGui::Render();
+                }
+                g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
+                g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                const std::wstring name = std::wstring(prefix) + (vr ? L"vr_" : L"flat_") + l.name;
+                const float x = std::max(0.0f, r.x - 10), y = std::max(0.0f, r.y - 10);
+                const bool inside = r.x >= 0 && r.y >= 0 && r.x + r.w <= screen.x && r.y + r.h <= (vr ? 480.0f : screen.y);   // VR: the top half is the bar's
+                std::wprintf(L"%ls: %.0f x %.0f, %ls, %ls\n", name.c_str(), r.w, r.h, inside ? L"fits" : L"FAILED: outside",
+                    save(g_folder + L"\\" + name + L".png", static_cast<UINT>(x), static_cast<UINT>(y), static_cast<UINT>(r.w + 20), static_cast<UINT>(r.h + 20)) ? L"saved" : L"FAILED");
+            }
+        }
     }
 
     // A tyre picked: the box fills, then a grey circle wipes it, and the title says "Setting tyres...". Picture at `at` seconds after the pick.
@@ -363,6 +446,155 @@ namespace
             frame(closed);
     }
 
+    // v1.1.11: the VR tab, narrow with the grid, and wide without it.
+    void vr_page()
+    {
+        namespace vl = pitmod::vr_layout;
+        pitmod::vr_draw::State s;
+        const float grey[4] = {0.10f, 0.10f, 0.11f, 1.0f};
+        auto frame = [&](float w) {
+            ImGuiIO &io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(static_cast<float>(kW), static_cast<float>(kH));
+            io.DeltaTime = 1.0f / 60;
+            io.AddMousePosEvent(5, 1000);
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(w, static_cast<float>(kH)), ImGuiCond_Always);
+            ImGui::Begin("EasyPit VR", nullptr, ImGuiWindowFlags_NoTitleBar);
+            pitmod::vr_draw::draw(s);
+            ImGui::End();
+            ImGui::Render();
+        };
+        auto picture = [&](const wchar_t *name, float w) {
+            for (int i = 0; i < 5; ++i)
+                frame(w);
+            g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
+            g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            std::wprintf(L"%s: %s\n", name, save(g_folder + L"\\" + name + L".png", 0, 0, static_cast<int>(w), kH) ? L"saved" : L"FAILED");
+        };
+        picture(L"150_vr_page", 620);
+        // v1.1.19: as big as the owner's window; the box in the upper picture follows its size.
+        ImGui::GetIO().FontGlobalScale = 1.5f;
+        s.selected = vl::menu;
+        s.layout.at[vl::menu].size = 1.6f;
+        s.lit_size = ImGui::GetTime() + 10;
+        picture(L"152_vr_page_size", 1139);
+        s.layout.at[vl::menu].size = 1.0f;
+        s.lit_size = -10;
+        ImGui::GetIO().FontGlobalScale = 1.0f;
+        s.selected = vl::damage;
+        s.grid = false;
+        s.layout.at[vl::damage] = {0.30f, -0.20f, 1.40f, 1.2f};
+        picture(L"151_vr_page_wide_no_grid", static_cast<float>(kW < 1200 ? kW : 1200));
+    }
+
+    // v1.1.0: the car in the tab Damage: pictures, and a made-up mouse on every part.
+    void damage()
+    {
+        namespace dd = pitmod::damage_draw;
+        dd::View v;
+        ImVec2 at;
+        int last = -1;
+        auto frame = [&](float x, float y, bool down) {
+            ImGuiIO &io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(static_cast<float>(kW), static_cast<float>(kH));
+            io.DeltaTime = 1.0f / 60;
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, down);
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+            ImGui::Begin("EasyPit damage", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+            at = ImGui::GetCursorScreenPos();
+            last = dd::draw(v);
+            ImGui::End();
+            ImGui::Render();
+        };
+        auto picture = [&](const wchar_t *name) {
+            for (int i = 0; i < 5; ++i)
+                frame(5, 1000, false);
+            const float grey[4] = {0.30f, 0.33f, 0.36f, 1.0f};
+            g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
+            g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            std::wprintf(L"%s: %s\n", name, save(g_folder + L"\\" + name + L".png", 0, 0, 560, 600) ? L"saved" : L"FAILED");
+        };
+        const char *const settings[5] = {"Auto, from 50%", "Auto, from 30%", "Always repair", "Never repair", "Auto, from 30%"};
+        for (int i = 0; i < 5; ++i)
+            v.part[i].setting = settings[i];
+        picture(L"130_damage_menu_off");
+        v.on = true;
+        v.selected = 2;
+        const float d[dd::kParts] = {0.28f, 0, 0.91f, 0.45f, 0.10f, 0.01f, 0, 0.02f, 0, 0};
+        for (int i = 0; i < dd::kParts; ++i)
+            v.part[i].damage = d[i];
+        picture(L"131_damage_car");
+        v.selected = dd::kAero;
+        v.part[0].damage = 0.75f;
+        picture(L"132_damage_aero_picked");
+        int bad = 0;
+        const struct { float x, y; int part; } spots[] = {{17, 4.5f, 0}, {17, 25, 0}, {17, 9, 0}, {5, 9, 1}, {28, 9, 2}, {5, 18, 3}, {28, 18, 4}, {17, 17, 5}, {5, 13, 6}, {28, 13, 7}, {5, 21.4f, 8}, {28, 21.4f, 9}, {17, 1, -1}};
+        for (const auto &s : spots)
+        {
+            const float fs = ImGui::GetFontSize();
+            int got = -1;
+            for (const bool down : {false, false, true, false, false})
+            {
+                frame(at.x + s.x * fs, at.y + s.y * fs, down);
+                got = last >= 0 ? last : got;
+            }
+            if (got != s.part)
+                ++bad, std::printf("damage FAILED: click at %.1f %.1f gives %d, not %d\n", s.x, s.y, got, s.part);
+        }
+        std::printf("damage clicks: %d wrong\n", bad);
+
+        // The Auto damage box (v1.1.4): all its looks, each at its own time.
+        const struct { dd::Switch s; double t; const char *what; } looks[] = {
+            {{true, false, false, false}, 0, "OFF, no damage"}, {{true, false, true, true}, 0.1, "OFF, damaged (lit)"}, {{true, false, true, true}, 0.6, "OFF, damaged (dark)"},
+            {{true, true, true, false}, 0, "ON, damaged"}, {{true, true, false, false}, 0, "ON, no damage"}, {{true, false, true, false, false}, 0, "not active here"},
+            {{true, false, true, false, true, 0.4f}, 0, "fading out"}};
+        const float grey[4] = {0.30f, 0.33f, 0.36f, 1.0f};
+        for (int i = 0; i < 7; ++i)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                ImGui_ImplDX11_NewFrame();
+                ImGui::NewFrame();
+                const pitmod::layout::Rect r = dd::box(looks[i].s, {.x = 0.02f, .y = 0.02f, .alpha = dd::kBoxAlpha}, looks[i].t);
+                if (k == 2 && (r.empty() || r.x < 0 || r.y < 0))
+                    std::printf("damage box FAILED: look %d has no place\n", i);
+                ImGui::Render();
+            }
+            g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
+            g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            const std::wstring name = L"14" + std::to_wstring(i) + L"_damage_box";
+            std::wprintf(L"%ls: %ls\n", name.c_str(), save(g_folder + L"\\" + name + L".png", 0, 0, 140, 120) ? L"saved" : L"FAILED");
+        }
+        // The first five on one picture: three times as big, and as they are at 1440p and 1080p.
+        for (int k = 0; k < 3; ++k)
+        {
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            for (int i = 0; i < 5; ++i)
+            {
+                const float x = 30.0f + 310.0f * static_cast<float>(i);
+                dl->AddText(ImGui::GetFont(), 20.0f, ImVec2(x, 16), IM_COL32_WHITE, looks[i].what);
+                dd::draw_box(dl, ImVec2(x, 46), 3.0f, dd::kBoxAlpha, looks[i].s, looks[i].t);
+                dd::draw_box(dl, ImVec2(x, 300), 1440.0f / 1080.0f, dd::kBoxAlpha, looks[i].s, looks[i].t);
+                dd::draw_box(dl, ImVec2(x + 150, 300), 1.0f, dd::kBoxAlpha, looks[i].s, looks[i].t);
+            }
+            ImGui::Render();
+        }
+        g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
+        g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        std::wprintf(L"150_damage_button: %ls\n", save(g_folder + L"\\150_damage_button.png", 0, 0, 1570, 420) ? L"saved" : L"FAILED");
+    }
+
     // "Your buttons" in the tab Controls: pictures, and a made-up mouse on the boxes.
     void binds()
     {
@@ -376,6 +608,8 @@ namespace
             v.box[i].also = also[i];
         }
         v.box[4].button[1] = "Btn 4";
+        v.box[pitmod::kDamageAction].button[0] = "Btn 21";
+        v.box[pitmod::kDamageAction].also = "repairs: OFF";
         ImVec2 at;
         bd::Out last;
         auto frame = [&](float x, float y, bool down) {
@@ -401,7 +635,7 @@ namespace
             g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
             g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-            std::wprintf(L"%s: %s\n", name, save(g_folder + L"\\" + name + L".png", 0, 0, 760, 520) ? L"saved" : L"FAILED");
+            std::wprintf(L"%s: %s\n", name, save(g_folder + L"\\" + name + L".png", 0, 0, 760, 640) ? L"saved" : L"FAILED");
         };
         // What a click at this place (in font heights from the corner) does.
         auto click = [&](float x, float y) {
@@ -418,11 +652,18 @@ namespace
         v.message = "Saved: Up = Button 5.";
         v.tone = bd::Tone::good;
         picture(L"40_buttons");
+        // v1.1.19: with "Repair box: Always", and Rotary.
+        v.repairs_always = true;
+        v.rotary = true;
+        picture(L"44_buttons_rotary_always");
+        v.repairs_always = v.rotary = false;
+        picture(L"40_buttons");
         int bad = 0;
         const struct { float x, y; int pick, pick_slot, clear, clear_slot; } spots[] = {
-            {17.2f, 3.8f, 0, 0, -1, 0}, {17.2f, 16.0f, 1, 0, -1, 0}, {3.0f, 9.0f, 2, 0, -1, 0}, {29.5f, 9.0f, 3, 0, -1, 0}, {38.0f, 9.0f, 4, 0, -1, 0},  // the boxes
+            {17.2f, 3.8f, 0, 0, -1, 0}, {17.2f, 16.0f, 1, 0, -1, 0}, {3.0f, 9.0f, 2, 0, -1, 0}, {29.5f, 9.0f, 3, 0, -1, 0}, {38.0f, 9.0f, 4, 0, -1, 0}, {3.0f, 23.4f, pitmod::kDamageAction, 0, -1, 0},  // the boxes
             {17.2f, 6.1f, 0, 1, -1, 0},                                                                                                         // the + of Up
-            {21.8f, 3.3f, -1, 0, 0, 0}, {45.2f, 17.7f, -1, 0, 4, 1}, {40.0f, 19.0f, 4, 1, -1, 0}, {17.2f, 11.2f, -1, 0, -1, 0}, {3.0f, 4.0f, -1, 0, -1, 0}};               // an x, the middle, nothing
+            {21.8f, 3.3f, -1, 0, 0, 0}, {45.2f, 17.7f, -1, 0, 4, 1}, {40.0f, 19.0f, 4, 1, -1, 0}, {17.2f, 11.2f, -1, 0, -1, 0}, {14.7f, 3.4f, 0, 0, -1, 0}, {3.0f, 4.0f, -1, 0, -1, 0},               // an x, the middle, no (?) on Up any more, nothing
+            {6.2f, 23.3f, -1, 0, -1, 0}, {42.3f, 9.3f, -1, 0, -1, 0}};                                                                          // the (?) of Repairs and of the pit button
         for (const auto &s : spots)
         {
             const bd::Out o = click(s.x, s.y);
@@ -461,6 +702,7 @@ namespace
         const pitmod::TyreMenu menu = le::sample_menu();
         pitmod::layout::Element fuel_at{.alpha = pitmod::fuel_bar_draw::kAlpha}, menu_at{.alpha = pitmod::tyre_menu_draw::kAlpha};
         pitmod::layout::Rect br, mr;
+        pitmod::layout::Grid grid;
         int drops = 0, bad = 0;
         auto frame = [&](float x, float y, bool down) {
             ImGuiIO &io = ImGui::GetIO();
@@ -472,13 +714,16 @@ namespace
             ImGui::NewFrame();
             mr = pitmod::tyre_menu_draw::draw(menu, menu_at, 140, pitmod::tyre_menu_draw::Result::ok, "");
             br = pitmod::fuel_bar_draw::draw(bar, fuel_at, 300);
+            const pitmod::layout::Rect both[2] = {br, mr};
+            le::draw_grid(grid, both, 2);
             bool dropped = false, reset = false;
-            le::handle("##e1", "Fuel bar", fuel_at, br, &dropped);
+            le::handle("##e1", "Fuel bar", fuel_at, br, grid, &dropped);
             drops += dropped;
-            le::handle("##e2", "Tyre menu", menu_at, mr, &dropped);
+            le::handle("##e2", "Tyre menu", menu_at, mr, grid, &dropped);
             drops += dropped;
             ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
             ImGui::Begin("Settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+            le::grid_settings(grid);
             le::settings("a", "Fuel bar", fuel_at, &reset);
             le::settings("b", "Tyre menu", menu_at, &reset);
             ImGui::End();
@@ -518,9 +763,145 @@ namespace
         g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         save(g_folder + L"\\30_edit_mode.png", 0, 0, kW, kH);
+        // v1.1.14: the grid: dropped close to the middle, the bar is exactly there.
+        grid.on = true;
+        fuel_at.scale = menu_at.scale = 1.0f;
+        for (int i = 0; i < 60; ++i)
+            frame(5, 900, false);
+        const float hold_x = br.x + br.w * 0.5f, hold_y = br.y + br.h - 20;
+        drag(hold_x, hold_y, hold_x + (kW - br.w) * 0.5f - br.x + 13, hold_y + (kH - br.h) * 0.5f - br.y - 11);
+        check(fuel_at.x == 0.5f && fuel_at.y == 0.5f, "the grid takes the bar to the exact middle");
+        g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
+        g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        save(g_folder + L"\\31_edit_mode_grid.png", 0, 0, kW, kH);
         std::printf("edit mode: %s\n", bad == 0 ? "ok" : "FAILED");
         ImGui::GetIO().AddMousePosEvent(-1, -1);
     }
+}
+
+// v1.1.15: the tab names, headings and the cone line as monitor.cpp draws them, in ReShade's own font at two sizes.
+void tab_symbols()
+{
+    namespace td = pitmod::tab_draw;
+    using namespace tab_icons;
+    int n = 0;
+    for (const float scale : {1.0f, 1.5f, 2.0f})
+    {
+        ImGui::GetIO().FontGlobalScale = scale;
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(kW), static_cast<float>(kH));
+            ImGui::GetIO().DeltaTime = 1.0f / 60;
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(1250, 700));
+            ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 5.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4 * 1.6f, 3));
+            ImGui::PushStyleColor(ImGuiCol_TabSelected, ImVec4(0.85f, 0.42f, 0.10f, 1.0f));
+            ImGui::Begin("EasyPit", nullptr, ImGuiWindowFlags_NoTitleBar);
+            if (ImGui::BeginTabBar("##tabs"))
+            {
+                const struct { const char *name; td::Icon icon; } tabs[] = {{"Controls", wheel_round}, {"Layout", move_box}, {"VR", vr_outline}, {"Damage", car_wrench}, {"Settings", gear_eight}};
+                for (const auto &t : tabs)
+                    if (td::tab(t.name, t.icon))
+                        ImGui::EndTabItem();
+                ImGui::PushStyleColor(ImGuiCol_Text, td::kWorkInProgress);
+                const bool open = td::tab("Work in progress", cone);
+                ImGui::PopStyleColor();
+                if (open)
+                    ImGui::EndTabItem();
+                ImGui::EndTabBar();
+            }
+            td::work_in_progress("Work in progress");
+            const struct { const char *name; td::Icon icon; } sections[] = {{"Tyre menu", tyre}, {"Fuel", fuel_pump}, {"Rain", rain}, {"Pit button", pit_button}};
+            for (const auto &s : sections)
+                td::section(s.name, s.icon);
+            for (int tenths : {0, 10, 15})
+            {
+                ImGui::PushID(tenths);
+                td::extra_fuel("Extra fuel after the finish", &tenths, pitmod::laps_text(tenths).c_str());
+                ImGui::PopID();
+            }
+            bool ticked = true;
+            td::warning_checkbox("Custom damage limits", &ticked);
+            ImGui::Checkbox("Safety margin", &ticked);
+            int none = 0;
+            ImGui::BeginDisabled();
+            td::warning_checkbox("Custom damage limits (grey)", &ticked);
+            td::extra_fuel("Extra fuel after the finish##grey", &none, pitmod::laps_text(none).c_str());
+            ImGui::EndDisabled();
+            ImGui::End();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+            ImGui::Render();
+        }
+        const float clear[4] = {0.1f, 0.1f, 0.1f, 1};
+        g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+        g_ctx->ClearRenderTargetView(g_rtv.Get(), clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        save(g_folder + L"\\150_tabs_" + std::to_wstring(++n) + L".png", 0, 0, 1250, 560);
+    }
+    ImGui::GetIO().FontGlobalScale = 1.0f;
+}
+
+// v1.1.23: the top of the tab Damage. The note is the real one (tab_draw.h), the rest is copied from monitor.cpp. As wide as the owner's
+// ReShade window at his font size, and narrow at the normal size.
+void damage_page()
+{
+    namespace td = pitmod::tab_draw;
+    const struct { const wchar_t *name; float w, h, scale; } looks[] = {{L"damage_tab", 1139, 400, 1.5f}, {L"damage_tab_narrow", 400, 300, 1.0f}};
+    const auto help = [] { ImGui::SameLine(); ImGui::TextDisabled("(?)"); };
+    for (const auto &l : looks)
+    {
+        ImGui::GetIO().FontGlobalScale = l.scale;
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(kW), static_cast<float>(kH));
+            ImGui::GetIO().DeltaTime = 1.0f / 60;
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(l.w, l.h));
+            ImGui::Begin("EasyPit damage tab", nullptr, ImGuiWindowFlags_NoTitleBar);
+            td::work_in_progress("Work in progress");
+            help();
+            bool on = true, custom = false;
+            int always = 0;
+            ImGui::Checkbox("Repairs", &on);
+            help();
+            td::repairs_note();
+            ImGui::Spacing();
+            ImGui::TextUnformatted("Button: Btn 4");
+            ImGui::SameLine();
+            ImGui::Button("Press its button");
+            ImGui::SameLine();
+            ImGui::Button("Clear");
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Repair box:");
+            ImGui::SameLine();
+            ImGui::RadioButton("Dynamic", &always, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("Always", &always, 1);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Pops up when you ask for a stop or drive into the pits, if the car is damaged.");
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+            ImGui::Button("Move the repair box");
+            ImGui::Separator();
+            td::warning_checkbox("Custom damage limits", &custom);
+            help();
+            ImGui::End();
+            ImGui::Render();
+        }
+        const float clear[4] = {0.1f, 0.1f, 0.1f, 1};
+        g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+        g_ctx->ClearRenderTargetView(g_rtv.Get(), clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        std::wprintf(L"%ls: %ls\n", l.name, save(g_folder + L"\\" + l.name + L".png", 0, 0, static_cast<UINT>(l.w), static_cast<UINT>(l.h)) ? L"saved" : L"FAILED");
+    }
+    ImGui::GetIO().FontGlobalScale = 1.0f;
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -537,6 +918,29 @@ int wmain(int argc, wchar_t **argv)
     ImGui::GetIO().IniFilename = nullptr;
     ImGui_ImplDX11_Init(g_dev.Get(), g_ctx.Get());
 
+    if (std::wcscmp(argv[1], L"vr") == 0)
+    {
+        vr_page();
+        return 0;
+    }
+    if (std::wcscmp(argv[1], L"tabs") == 0)
+    {
+        tab_symbols();
+        return 0;
+    }
+    if (std::wcscmp(argv[1], L"damage") == 0)
+    {
+        damage_page();
+        return 0;
+    }
+    if (std::wcscmp(argv[1], L"margin") == 0)
+    {
+        margin_shots();
+        return 0;
+    }
+    estimate_shots();
+    if (std::wcscmp(argv[1], L"estimate") == 0)
+        return 0;
     example(30, 0, 3, L"1_red");
     example(49.5f, 0, 3, L"2_yellow");
     example(58, 0, 3, L"3_green");
@@ -646,7 +1050,11 @@ int wmain(int argc, wchar_t **argv)
     }
 
     binds();
+    damage();
+    vr_page();
     edit_mode();
+    tab_symbols();
+    damage_page();
 
     // The recording: one picture half-way through the fill of the sixth stop, one at the end of it.
     std::string path;

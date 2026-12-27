@@ -124,17 +124,16 @@ namespace
         CHECK(r.box(40).finish_box_to < 0 && r.b.view().short_from > 0);
     }
 
-    // v0.41: the white box from the flag (the green, 2% over the 51 L to the end of the last lap) to a cooldown lap more. A tyre pick
-    // with a measured lap asks for the need and the cooldown lap: in the box, at most the margin short of its end (whole litres: up to
-    // a litre more).
+    // v1.1.21: the flag at the 51 L to the end of the last lap, the 2% margin after it (where the green starts), then the white box, a
+    // cooldown lap long. A tyre pick asks for what ends at the end of the box (whole litres: up to a litre more).
     void box_behind_the_finish()
     {
         Race r;   // a lap race: the flag is at the end of the last lap, 51 L away, and the cooldown lap is 3 L more
         const auto &v = r.box(30);
         CHECK(std::fabs(v.finish_box_from - 51 * 1.02f) < 0.3f && std::fabs(v.finish_box_to - (51 * 1.02f + 3)) < 0.3f);
-        CHECK(v.finish_box_from == v.flag_at && v.flag_at == v.now.green_above && v.finish_box_to > v.finish_at);
+        CHECK(v.flag_at == v.finish_at && v.finish_box_from == v.now.green_above && v.finish_box_from > v.flag_at && v.finish_box_to > v.finish_box_from);
         const float filled = v.fuel + static_cast<float>(r.m.pit_litres());
-        CHECK(filled > v.finish_box_from && filled >= v.finish_box_to - 51 * 0.02f - 0.01f && filled <= v.finish_box_to + 1.01f);
+        CHECK(filled > v.finish_box_from && filled >= v.finish_box_to - 0.01f && filled <= v.finish_box_to + 1.01f);
         r.box(filled);
         CHECK(v.now.zone == Z::green && std::string_view(v.note) == "Enough for the finish and a cooldown lap");
 
@@ -145,18 +144,67 @@ namespace
         CHECK(std::string_view(r.box(59).note) == "Enough for the finish and 2.5 laps more");
         set.cooldown_laps = 0;                      // no cooldown lap: no box (only the margin is left: 2%)
         r.m.set_settings(set);
-        CHECK(!(r.box(30).finish_box_to > r.b.view().finish_box_from) && std::string_view(r.box(53).note) == "Enough for the finish");
+        CHECK(std::fabs(r.box(30).finish_box_to - 51 * 1.02f) < 0.3f && v.finish_box_to == v.finish_box_from && v.finish_box_from > v.flag_at && std::string_view(r.box(53).note) == "Enough for the finish");
 
-        Race e(1.2);                                // an estimate after a full lap: the flag 20% over the need, the cooldown lap after it,
-        const auto &ev = e.box(30);                 // also 20% more (v0.45); the request ends at Back to pits
-        CHECK(std::fabs(ev.flag_at - 18.8f * 3 * 1.2f) < 0.5f && std::fabs(ev.finish_box_to - (18.8f * 3 + 3) * 1.2f) < 0.5f);
+        set.safety_margin = false;                  // v1.1.16, no margin, switched in the box: the flag exactly at the need, and the litres the same
+        r.m.set_settings(set);
+        CHECK(std::fabs(r.box(30).flag_at - 51) < 0.3f && v.flag_at == v.finish_at && std::abs(r.m.pit_litres() - 21) <= 1);
+        CHECK(v.finish_box_from == v.flag_at && v.finish_box_to == v.flag_at);   // no margin section either
+        set.cooldown_laps = 1;
+        r.m.set_settings(set);
+        CHECK(std::fabs(r.box(30).finish_box_to - 54) < 0.3f && std::abs(r.m.pit_litres() - 24) <= 1);
+        {
+            Race g(1.2);                            // an estimate without a margin is no promise
+            g.m.set_settings(set);
+            const auto &w = g.box(75);
+            CHECK(w.now.zone == Z::green && w.flag_at == w.finish_at && std::string_view(w.note) == "Probably enough for the finish");
+        }
+
+        CHECK(v.finish_box_from == v.flag_at && v.finish_box_to > v.flag_at);    // no margin: the white box right after the flag
+        Race e(1.2);                                // an estimate after a full lap: the margin 20% of the need, the cooldown lap after it
+        const auto &ev = e.box(30);                 // without it (v1.1.21); the request ends at Back to pits
+        CHECK(std::fabs(ev.flag_at - 18.8f * 3) < 0.5f && std::fabs(ev.finish_box_from - 18.8f * 3 * 1.2f) < 0.5f && std::fabs(ev.finish_box_to - (18.8f * 3 * 1.2f + 3)) < 0.5f);
         CHECK(std::fabs(e.m.pit_target() - ev.finish_box_to) < 0.01f);
         Race p(3.0, 1);
         CHECK(p.box(30).finish_box_to < 0);         // practice: no finish
     }
 
-    // v0.41: a timed race. The flag is where the green starts (before: where the clock runs out, up to a lap earlier, in the red);
-    // its minute is the ruler's minute there; the box follows it, a cooldown lap long.
+    // v1.1.21, GT-One at Spielberg: the litres were asked for on the lap before, so when the car stopped the need was a few litres less and
+    // the fuel went on past the box. The box ends where the crew stops, whatever it was told.
+    void box_ends_where_the_crew_stops()
+    {
+        Race r;                                     // flag 51 L, margin to 52, box to 55
+        const auto &v = r.box(30);
+        const float from = v.finish_box_from, to = v.finish_box_to;
+        r.b.set_crew_litres(29);                    // from 30 L: the crew stops at 59
+        r.box(31);
+        const float arrived = v.arrived;
+        CHECK(v.finish_box_from == from && std::fabs(v.finish_box_to - (arrived + 29)) < 0.001f);
+        r.b.set_crew_litres(-1);                    // not known any more (driving off): stays
+        r.box(32);
+        CHECK(std::fabs(v.finish_box_to - (arrived + 29)) < 0.001f);
+        r.b.set_crew_litres(200);                   // never past the tank
+        CHECK(r.box(33).finish_box_to == 70);
+        r.b.set_crew_litres(51.5f - arrived);       // less than the margin: the margin ends there, no white box
+        r.box(33);
+        CHECK(std::fabs(v.finish_box_from - 51.5f) < 0.01f && v.finish_box_to == v.finish_box_from && v.flag_at < v.finish_box_from);
+        r.b.set_crew_litres(5);                     // not even to the flag: nothing after it
+        CHECK(r.box(33).finish_box_to == v.flag_at && v.finish_box_from == v.flag_at);
+        auto set = r.m.settings();
+        set.cooldown_laps = 0;                      // Checkered flag: all of it is margin
+        r.m.set_settings(set);
+        r.b.set_crew_litres(54 - arrived);
+        r.box(33);
+        CHECK(std::fabs(v.finish_box_to - 54) < 0.01f && v.finish_box_from == v.finish_box_to);
+        set.cooldown_laps = 1;
+        r.m.set_settings(set);
+        r.leave();                                  // the next stop starts without it
+        r.box(30);
+        CHECK(std::fabs(v.finish_box_to - to) < 0.3f);
+    }
+
+    // A timed race. The flag is at the fuel to the finish (v1.1.21, before with the margin); its minute is the ruler's minute there; the
+    // margin follows it, then the box, a cooldown lap long.
     void box_starts_at_the_flag()
     {
         Race r;
@@ -164,18 +212,18 @@ namespace
         r.s.duration = 1200;
         r.s.time_left = 550;                        // 5.5 laps of clock: the leader finishes lap 9 (here 3 + 5.5 -> line 8, + 1): 6 laps, 18 L
         const auto &v = r.box(30);
-        CHECK(std::fabs(v.finish_at - 18) < 0.1f && v.flag_at == v.now.green_above && std::fabs(v.flag_at - 18 * 1.02f) < 0.1f);
+        CHECK(std::fabs(v.finish_at - 18) < 0.1f && v.flag_at == v.finish_at && std::fabs(v.finish_box_from - 18 * 1.02f) < 0.1f);
         CHECK(std::fabs(v.finish_minutes * v.per_minute - v.flag_at) < 0.01f && v.finish_minutes > 550.0f / 60.0f);
-        CHECK(v.finish_box_from == v.flag_at && std::fabs(v.finish_box_to - (v.flag_at + 3.0f * 1.02f)) < 0.05f);
+        CHECK(v.finish_box_from == v.now.green_above && std::fabs(v.finish_box_to - (v.finish_box_from + 3.0f)) < 0.05f);
         r.leave();
         r.s.time_left = 450;                        // a lap less to drive: the flag, the green and the box move together
         r.box(30);
-        CHECK(std::fabs(v.flag_at - 15 * 1.02f) < 0.1f && v.flag_at == v.now.green_above && v.finish_box_from == v.flag_at);
+        CHECK(std::fabs(v.flag_at - 15) < 0.1f && v.finish_box_from == v.now.green_above && std::fabs(v.finish_box_from - 15 * 1.02f) < 0.1f);
     }
 
     // v0.41, the clean-install test of 2026-12-19 (Ligier, Spielberg, 10 min + 1 lap): left the box with 34.36 L, 11.13 L/lap measured,
-    // 2.9 laps to the finish needing 32.8 L, and the car reached the flag. The flag sat in the red; now it is where the green starts,
-    // and that fuel is past it.
+    // 2.9 laps to the finish needing 32.8 L, and the car reached the flag. The flag sat in the red (v0.40); now it is
+    // at the need, the green starts at the end of the margin, and that fuel is past both.
     void clean_test_flag_at_the_green()
     {
         Race r(0.0);
@@ -194,22 +242,22 @@ namespace
         r.s.time_left = 155;                        // minute 7.4: the leader finishes 1.55 laps of clock, then the extra lap
         const auto &v = r.box(17.1f);
         CHECK(v.now.quality == FuelModel::Quality::measured && std::fabs(v.now.per_lap - per_lap) < 0.05f);
-        CHECK(v.flag_at == v.now.green_above && v.finish_box_from == v.flag_at);
-        CHECK(std::fabs(v.flag_at - v.finish_at * 1.02f) < 0.01f && std::fabs(v.finish_box_to - v.flag_at - per_lap * 1.02f) < 0.05f);
+        CHECK(v.flag_at == v.finish_at && v.finish_box_from == v.now.green_above);
+        CHECK(std::fabs(v.finish_box_from - v.finish_at * 1.02f) < 0.01f && std::fabs(v.finish_box_to - v.finish_box_from - per_lap) < 0.05f);
         CHECK(v.now.zone == Z::red && 17.1f < v.flag_at);
-        const float flag_fuel = v.now.needed * 1.02f;
+        const float flag_fuel = v.now.needed;
         r.box(34.36f);                              // what it left with: just past the flag
         CHECK(v.now.zone == Z::green && v.fuel > v.flag_at && std::fabs(v.flag_at - flag_fuel) < 0.01f);
-        r.box(v.flag_at - 0.2f);                    // just before the flag is not green
-        CHECK(v.now.zone != Z::green);
+        r.box(v.flag_at + 0.1f);                    // in the margin: yellow, it just reaches the finish
+        CHECK(v.now.zone == Z::yellow);
         if (g_print)
             std::printf("  clean test: need %.2f L, flag %.2f L (%.1f min), box to %.2f L, left with 34.36 L\n", v.finish_at, v.flag_at, v.finish_minutes, v.finish_box_to);
     }
 
     // v0.45, the adaptive ruler. (a) The clean-install test's numbers (Ligier, 10 min + 1 lap, 11.13 L/lap, 100 s a lap here): with
     // 155 s on the clock the leader (this car) is 1.55 laps from 0:00, finishes that lap 45 s after it and drives the extra lap: the
-    // flag is 155 + 45 + 100 s of driving away. The green starts exactly at the flag, "last 2 laps" from 0:00 to it, and what the stop
-    // asks for fills the tank to "Back to pits" (a lap more, on the same stretched scale).
+    // flag is 155 + 45 + 100 s of driving away. The green starts at the end of the margin, "last 2 laps" from 0:00 to it, and what the stop
+    // asks for fills the tank to "Back to pits" (a lap more, on the same scale).
     void adaptive_ruler_timed_race()
     {
         for (int add : {1, 0})
@@ -236,17 +284,17 @@ namespace
             CHECK(std::fabs(v.clock_minutes * 60.0f - 155.0f) < 0.01f);
             CHECK(std::fabs((v.finish_minutes - v.clock_minutes) * 60.0f - (45.0f + 100.0f * static_cast<float>(add))) < 1.0f);   // the rest of that lap (+ the extra lap)
             CHECK(std::string_view(v.last_lap) == (add == 1 ? "last 2 laps" : "last lap"));
-            CHECK(v.flag_at == v.now.green_above && std::fabs(v.finish_minutes * v.per_minute - v.flag_at) < 0.001f);   // the green boundary is the flag
-            CHECK(std::fabs(v.per_minute - per_lap / 100.0f * 60.0f * 1.02f) < 0.05f);
-            CHECK(std::fabs(v.finish_box_to - (v.finish_at + per_lap) * 1.02f) < 0.05f);   // Back to pits: the finish and a lap, + 2%
-            CHECK(std::fabs((v.finish_box_to - v.flag_at) / v.per_minute * 60.0f - 100.0f) < 1.0f);   // a lap of driving on the ruler
+            CHECK(v.flag_at == v.finish_at && v.finish_box_from == v.now.green_above && std::fabs(v.finish_minutes * v.per_minute - v.flag_at) < 0.001f);
+            CHECK(std::fabs(v.per_minute - per_lap / 100.0f * 60.0f) < 0.05f);
+            CHECK(std::fabs(v.finish_box_to - (v.finish_at * 1.02f + per_lap)) < 0.05f);   // Back to pits: the finish + 2%, and a lap
+            CHECK(std::fabs((v.finish_box_to - v.finish_box_from) / v.per_minute * 60.0f - 100.0f) < 1.0f);   // a lap of driving on the ruler
             const float filled = arrived + static_cast<float>(r.m.pit_litres());
             CHECK(filled >= v.finish_box_to && filled <= v.finish_box_to + 1.0f);   // the request reaches Back to pits
             r.box(filled);
             CHECK(v.now.zone == Z::green && std::string_view(v.note) == "Splash and dash: enough for the finish");   // under 3 laps added
-            r.box(v.flag_at + 0.01f);                // leave just past the flag: green, it reaches the finish
+            r.box(v.finish_box_from + 0.01f);        // leave just past the margin: green
             CHECK(v.now.zone == Z::green);
-            r.box(v.flag_at - 0.05f);
+            r.box(v.finish_box_from - 0.05f);
             CHECK(v.now.zone != Z::green);
             if (g_print)
                 std::printf("  adaptive (+%d lap): 0:00 at %.2f min, flag %.2f min = %.2f L (green %.2f L), back to pits %.2f L, arrived %.1f L + asked %.0f L\n", add,
@@ -254,17 +302,17 @@ namespace
         }
     }
 
-    // (b) A lap race: no clock; the flag is the driving time to the end of the last lap, the green starts there, Back to pits a lap on.
+    // (b) A lap race: no clock; the flag is the driving time to the end of the last lap, then the margin, Back to pits a lap on.
     void adaptive_ruler_lap_race()
     {
         Race r;                                     // 17 laps to go at 100 s and 3 L
         const auto &v = r.box(30);
         CHECK(v.clock_minutes < 0 && v.last_lap[0] == '\0');
-        CHECK(std::fabs(v.finish_minutes - 17.0f * 100.0f / 60.0f) < 0.05f && v.flag_at == v.now.green_above);
-        CHECK(std::fabs(v.finish_box_to - 54.0f * 1.02f) < 0.1f && std::fabs(r.m.pit_target() - v.finish_box_to) < 0.01f);
+        CHECK(std::fabs(v.finish_minutes - 17.0f * 100.0f / 60.0f) < 0.05f && v.flag_at == v.finish_at);
+        CHECK(std::fabs(v.finish_box_to - (51.0f * 1.02f + 3)) < 0.1f && std::fabs(r.m.pit_target() - v.finish_box_to) < 0.01f);
         Race mid(3.4);                              // 0.4 into the lap: 16.6 laps
         const auto &w = mid.box(30);
-        CHECK(std::fabs(w.finish_minutes - 16.6f * 100.0f / 60.0f) < 0.05f && w.flag_at == w.now.green_above);
+        CHECK(std::fabs(w.finish_minutes - 16.6f * 100.0f / 60.0f) < 0.05f && w.flag_at == w.finish_at);
     }
 
     // (c) Mid-lap: the flag is the clock's time left and the rest of the lap the leader is in when it shows 0:00, from where the car is.
@@ -281,12 +329,12 @@ namespace
             const float rest = static_cast<float>((1.0 - (at_zero - std::floor(at_zero))) * 100.0);
             CHECK(std::fabs(v.finish_minutes * 60.0f - (155.0f + rest)) < 1.0f);
             CHECK(std::fabs(v.clock_minutes * 60.0f - 155.0f) < 0.01f && std::string_view(v.last_lap) == "last lap");
-            CHECK(v.flag_at == v.now.green_above && std::fabs(v.finish_minutes * v.per_minute - v.flag_at) < 0.001f);
+            CHECK(v.flag_at == v.finish_at && std::fabs(v.finish_minutes * v.per_minute - v.flag_at) < 0.001f);
         }
     }
 
-    // (d) Estimate against measured: the driving time to the flag is the same, the ruler is stretched by the bigger margin, so the flag
-    // still lands on the green and Back to pits on what the stop asks for.
+    // (d) Estimate against measured: the driving time to the flag and the flag itself are the same (v1.1.21), only the margin after it is
+    // bigger; Back to pits is still what the stop asks for.
     void adaptive_ruler_estimate()
     {
         Race est(1.2);                              // an estimate after a full lap
@@ -297,11 +345,11 @@ namespace
         CHECK(std::fabs(ve.now.margin - 0.2f) < 0.001f && std::fabs(vm.now.margin - 0.02f) < 0.001f);
         CHECK(std::fabs(ve.finish_minutes - ve.now.target_laps * ve.now.lap_time / 60.0f) < 0.05f);
         CHECK(std::fabs(vm.finish_minutes - vm.now.target_laps * vm.now.lap_time / 60.0f) < 0.05f);
-        CHECK(ve.flag_at == ve.now.green_above && vm.flag_at == vm.now.green_above);
-        CHECK(std::fabs(ve.per_minute / (ve.now.per_lap / ve.now.lap_time * 60.0f) - 1.2f) < 0.001f);
-        CHECK(std::fabs(vm.per_minute / (vm.now.per_lap / vm.now.lap_time * 60.0f) - 1.02f) < 0.001f);
+        CHECK(ve.flag_at == ve.finish_at && vm.flag_at == vm.finish_at && ve.finish_box_from == ve.now.green_above && vm.finish_box_from == vm.now.green_above);
+        CHECK(std::fabs(ve.per_minute / (ve.now.per_lap / ve.now.lap_time * 60.0f) - 1.0f) < 0.001f);
+        CHECK(std::fabs(vm.per_minute / (vm.now.per_lap / vm.now.lap_time * 60.0f) - 1.0f) < 0.001f);
         CHECK(std::fabs(est.m.pit_target() - ve.finish_box_to) < 0.01f && std::fabs(e.m.pit_target() - vm.finish_box_to) < 0.01f);
-        CHECK(ve.flag_at > vm.flag_at);             // more fuel to the flag with only an estimate, never less
+        CHECK(ve.finish_box_from - ve.flag_at > 5 * (vm.finish_box_from - vm.flag_at));   // more fuel on top with only an estimate
     }
 
     // A race and no fuel use known yet (a stop on lap 0): blue, "NO FUEL ESTIMATE", the race clock as text. Practice as before.
@@ -385,9 +433,9 @@ namespace
             {
                 const auto &v = b.view();
                 left = true;
-                // v0.41: an estimate, so the flag (the green) is well over the need; the fuel is past it, in the white box.
-                CHECK(v.raining && v.finish_at > 55 && v.finish_at < 60 && v.flag_at == v.now.green_above && v.finish_box_from == v.flag_at);
-                CHECK(v.fuel > v.flag_at && v.fuel < v.finish_box_to && v.finish_box_to > 78 && v.finish_box_to < 83);
+                // An estimate, so the green starts well over the need; the fuel is past it, in the white box.
+                CHECK(v.raining && v.finish_at > 55 && v.finish_at < 60 && v.flag_at == v.finish_at && v.finish_box_from == v.now.green_above);
+                CHECK(v.fuel > v.finish_box_from && v.fuel < v.finish_box_to && v.finish_box_to > 74 && v.finish_box_to < 83);
                 CHECK(std::string_view(v.note) == "Enough for the finish and a cooldown lap");
                 if (g_print)
                     std::printf("  test E: %.1f L, need %.1f, flag %.1f, box to %.1f L\n", v.fuel, v.finish_at, v.flag_at, v.finish_box_to);
@@ -455,18 +503,18 @@ namespace
         Race r;   // 17 laps to go, 3 L a lap: 51 L to the finish, 54 L with the cooldown lap
         r.s.capacity = 40;
         const auto &v = r.box(10);
-        CHECK(v.more_stops == 1 && std::fabs(v.short_from - 14.0f * 1.02f) < 0.3f && std::fabs(v.short_to - v.short_from - 3.0f) < 0.05f);
-        CHECK(v.now.zone == Z::red && std::string_view(v.below) == "1.5 laps short of the short-fuel box");
+        CHECK(v.more_stops == 1 && std::fabs(v.short_from - (11.0f * 1.02f + 3)) < 0.1f && std::fabs(v.short_to - v.short_from - 3.0f) < 0.05f);
+        CHECK(v.now.zone == Z::red && std::string_view(v.below) == "1.5 laps short of the minimum");
         CHECK(std::fabs(v.now.green_above - v.short_from) < 0.01f && v.now.red_below < v.short_from);
         r.box(13.5f);
         CHECK(r.b.view().now.zone == Z::yellow);
         r.box(20);
         CHECK(r.b.view().now.zone == Z::green && std::string_view(r.b.view().below) == "Next stop + 1.9 laps");
 
-        Race two;   // 54 L in 25 L tanks: two more stops, 4 L now (+2%)
+        Race two;   // 54 L in 25 L tanks: two more stops, 4 L now (+2% on the one to the finish)
         two.s.capacity = 25;
         const auto &w = two.box(10);
-        CHECK(w.more_stops == 2 && std::fabs(w.short_from - 4.0f * 1.02f) < 0.3f && w.now.zone == Z::green);
+        CHECK(w.more_stops == 2 && std::fabs(w.short_from - (1.0f * 1.02f + 3)) < 0.1f && w.now.zone == Z::green);
         CHECK(std::string_view(w.note) == "Short fuel: 2 more stops, full tanks to the finish");
 
         Race far;   // 54 L in 15 L tanks: more than three tanks, fill up
@@ -476,6 +524,19 @@ namespace
         CHECK(std::string_view(f.below) == "1.7 laps to a full tank");
         far.box(15);
         CHECK(std::string_view(far.b.view().below) == "Full tank" && far.b.view().now.zone == Z::green);
+
+        // v1.1.21: the margin only on the fuel to the finish, not on the cooldown lap, and none when it is off. An estimate: 20%.
+        for (bool on : {true, false})
+        {
+            Race e(1.2);   // 18.8 laps: 56.4 L, 59.4 L with the cooldown lap, 19.4 L more than a tank
+            e.s.capacity = 40;
+            auto set = e.m.settings();
+            set.safety_margin = on;
+            e.m.set_settings(set);
+            const auto &x = e.box(10);
+            CHECK(x.more_stops == 1);
+            CHECK(std::fabs(x.short_from - (on ? 16.4f * 1.2f + 3 : 19.4f)) < 0.2f && x.short_from == x.now.green_above);
+        }
 
         Race one;   // fits in one tank: no box
         CHECK(one.box(30).short_from < 0 && !one.b.view().long_race && one.b.view().more_stops == 0);
@@ -492,12 +553,12 @@ namespace
         CHECK(std::string_view(far.box(30).note).find("Splash") == std::string_view::npos);
     }
 
-    // The flag in a timed race moves with the laps the clock leaves (v0.41: at the green, so in steps of a lap).
+    // The flag in a timed race moves with the laps the clock leaves (in steps of a lap).
     void flag_moves_with_the_clock()
     {
         Race r;
         const auto &v = r.box(30);
-        CHECK(std::fabs(v.per_minute - 1.8f * 1.02f) < 0.02f);              // 3 L in 100 s, the ruler stretched by the 2% (v0.45)
+        CHECK(std::fabs(v.per_minute - 1.8f) < 0.02f);              // 3 L in 100 s
         CHECK(std::fabs(v.finish_minutes - 17.0f * 100.0f / 60.0f) < 0.1f);  // lap race: the driving time to the end of the last lap
         CHECK(v.clock_minutes < 0 && v.last_lap[0] == '\0');                // no clock
         Race t;
@@ -768,6 +829,7 @@ int main(int argc, char **argv)
     shown_only_in_the_box();
     texts_and_zones();
     box_behind_the_finish();
+    box_ends_where_the_crew_stops();
     box_starts_at_the_flag();
     clean_test_flag_at_the_green();
     adaptive_ruler_timed_race();
@@ -790,6 +852,8 @@ int main(int argc, char **argv)
     ruler();
     ruler_clock();
     recorded_stops();
+    CHECK(pitmod::laps_text(0) == "Checkered flag" && pitmod::laps_text(5) == "0.5 laps" && pitmod::laps_text(10) == "1 lap");
+    CHECK(pitmod::laps_text(11) == "1.1 laps" && pitmod::laps_text(20) == "2 laps" && pitmod::laps_text(30) == "3 laps");
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

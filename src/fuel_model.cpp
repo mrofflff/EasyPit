@@ -268,7 +268,7 @@ FuelModel::Outlook FuelModel::outlook(float fuel, float target_race_minutes) con
     o.target_laps = to_go;
     o.needed = to_go * o.per_lap;
     o.red_below = o.needed * (1.0f - m_settings.yellow_below);
-    const float margin = o.quality == Quality::measured ? m_settings.margin
+    const float margin = !m_settings.safety_margin ? 0.0f : o.quality == Quality::measured ? m_settings.margin
         : est_dist() >= m_prev.track_len ? m_settings.estimate_margin_lap : m_settings.estimate_margin;
     o.margin = margin;
     o.green_above = o.needed * (1.0f + margin);
@@ -278,7 +278,7 @@ FuelModel::Outlook FuelModel::outlook(float fuel, float target_race_minutes) con
 
 float FuelModel::back_to_pits(const Outlook &o) const
 {
-    return o.has_target ? (o.needed + std::max(0.0f, m_settings.cooldown_laps) * o.per_lap) * (1.0f + o.margin) : -1.0f;
+    return o.has_target ? o.green_above + std::max(0.0f, m_settings.cooldown_laps) * o.per_lap : -1.0f;
 }
 
 float FuelModel::pit_target() const

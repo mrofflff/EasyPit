@@ -22,7 +22,8 @@ namespace
 
     ImU32 col(const ImVec4 &c, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, c.w * a)); }
     const ImVec4 kRed(0.90f, 0.22f, 0.18f, 1.0f), kYellow(0.98f, 0.78f, 0.12f, 1.0f), kGreen(0.25f, 0.78f, 0.33f, 1.0f),
-        kBlue(0.30f, 0.62f, 0.95f, 1.0f), kWhite(1.0f, 1.0f, 1.0f, 1.0f);
+        kBlue(0.30f, 0.62f, 0.95f, 1.0f), kWhite(1.0f, 1.0f, 1.0f, 1.0f),
+        kMargin(0.85f, 0.45f, 0.05f, 1.0f);   // v1.1.22: dark orange, never blinking (the blinking orange is the repair box)
 
     ImVec4 zone_colour(FuelModel::Zone z)
     {
@@ -115,14 +116,6 @@ namespace
         }
     }
 
-    void dotted_rect(ImDrawList *dl, ImVec2 a, ImVec2 b, float dash, float gap, float thick, ImU32 c)
-    {
-        dashed_line(dl, a, ImVec2(b.x, a.y), dash, gap, thick, c);
-        dashed_line(dl, ImVec2(b.x, a.y), b, dash, gap, thick, c);
-        dashed_line(dl, b, ImVec2(a.x, b.y), dash, gap, thick, c);
-        dashed_line(dl, ImVec2(a.x, b.y), a, dash, gap, thick, c);
-    }
-
     // Text with its left edge at x, centred on y.
     void text_left(ImDrawList *dl, float size, float x, float y, ImU32 c, const char *t)
     {
@@ -197,12 +190,16 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
     const bool stopped = v.shows_fuel_stopped();
     // The hint line: the pit button (42), or "FUEL STOPPED" / "REPAIRING" in its box with the line under it (76).
     const float hint_h1 = stopped || repairing ? 8.0f + 34.0f + 6.0f + 28.0f : has_hint ? 8.0f + 34.0f : 0.0f;
-    // As high as it gets, so the pit button lines do not change the scale.
-    const float s = s1 * layout::fit_scale(where.scale, {std::min(720.0f * s1, screen.w - 40.0f), (16 + 26 + 8 + 28 + 44 + 16 + 10 + 26 + 6 + 17 + 76 + 16) * s1}, screen);
+    // v1.1.9: ESTIMATE has its own row under the laps of fuel, above the signs on the bar. Only while the fuel use is an estimate.
+    constexpr float kEstimateRow = 22.0f;
+    const bool estimate = v.now.quality == FuelModel::Quality::estimated;
+    // As high as it gets, so the pit button lines and the ESTIMATE row do not change the scale.
+    const float s = s1 * layout::fit_scale(where.scale, {std::min(720.0f * s1, screen.w - 40.0f), (16 + 26 + kEstimateRow + 8 + 28 + 44 + 16 + 10 + 26 + 6 + 17 + 76 + 16) * s1}, screen);
     const float pad = 16.0f * s, bar_h = 44.0f * s, big = 26.0f * s, small_text = 17.0f * s, sign_h = 28.0f * s;
     const float marks_h = 16.0f * s;   // v0.41: "Finish" and "Back to pits" under the bar
     const float w = std::min(720.0f * s, io.DisplaySize.x - 40.0f);
-    const float h = pad + big + 8.0f * s + sign_h + bar_h + marks_h + 10.0f * s + big + 6.0f * s + small_text + hint_h1 * s + pad;
+    const float estimate_h = estimate ? kEstimateRow * s : 0.0f;
+    const float h = pad + big + estimate_h + 8.0f * s + sign_h + bar_h + marks_h + 10.0f * s + big + 6.0f * s + small_text + hint_h1 * s + pad;
     layout::OldPlace old;
     old.bottom = bottom_px;
     const layout::Rect rect = layout::place(where, old, {w, h}, screen);
@@ -228,19 +225,18 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
     float y = p0.y + pad;
     text(dl, big, ImVec2(cx, y + big * 0.5f), col(kWhite, a), v.above);
     // Top right: the pit stop time, white only, as the game's own small timer.
-    float right = p0.x + w - pad;
+    const float right = p0.x + w - pad;
     if (v.stop_s >= 0.0f)
     {
         char t[24];
         std::snprintf(t, sizeof(t), "%.1f s", v.stop_s);
-        const float lw = std::max(text_w(13.0f * s, "PIT STOP"), text_w(20.0f * s, t));
         text_left(dl, 13.0f * s, right - text_w(13.0f * s, "PIT STOP"), y + 6.0f * s, col(grey, a), "PIT STOP");
         text_left(dl, 20.0f * s, right - text_w(20.0f * s, t), y + 24.0f * s, col(kWhite, a), t);
-        right -= lw + 14.0f * s;
     }
-    if (o.quality == FuelModel::Quality::estimated)
+    // Under the laps: they are the estimate, not the pit stop time (v1.1.9; it was next to PIT STOP).
+    if (estimate)
     {
-        const ImVec2 b1(right, y + 24.0f * s), b0(b1.x - 92.0f * s, y);
+        const ImVec2 b0(cx - 46.0f * s, y + big + 2.0f * s), b1(cx + 46.0f * s, y + big + 22.0f * s);
         dl->AddRect(b0, b1, col(kYellow, a), 5.0f * s, 0, 1.5f * s);
         text(dl, 14.0f * s, ImVec2((b0.x + b1.x) * 0.5f, (b0.y + b1.y) * 0.5f), col(kYellow, a), "ESTIMATE");
     }
@@ -249,7 +245,7 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         rain_sign(dl, p0.x + pad + 12.0f * s, y + 27.0f * s, s, a);
         text(dl, 16.0f * s, ImVec2(p0.x + pad + 62.0f * s, y + 13.0f * s), col(kWhite, a), "rain now");
     }
-    y += big + 8.0f * s + sign_h;
+    y += big + estimate_h + 8.0f * s + sign_h;
 
     // The bar: the whole tank, with the zones behind the fill.
     const ImVec2 b0(std::round(p0.x + pad), std::round(y)), b1(std::round(p0.x + w - pad), std::round(y + bar_h));
@@ -280,20 +276,29 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         inner_rect(dl, b0, c1, col(darker(zone, 0.38f), a), line);
     }
     dl->AddRect(b0, b1, col(ImVec4(1.0f, 1.0f, 1.0f, 0.35f), a), 0.0f, 0, 1.0f);
-    // From the flag to "Back to pits" (cooldown_laps more): leave in here. Inside the bar, thin white stripes.
+    // v1.1.21: the safety margin, right after the flag. v1.1.22: dim dark orange with a solid line at its end (drawn after the white box):
+    // after a clean lap it is only 2%, about 3 px, and in white it could not be seen next to the box.
+    if (v.flag_at >= 0.0f && v.flag_at < v.capacity && v.finish_box_from > v.flag_at)
+    {
+        const ImVec2 f0(at_px(v.flag_at), b0.y), f1(at_px(v.finish_box_from), b1.y);
+        dl->AddRectFilled(f0, f1, col(ImVec4(kMargin.x, kMargin.y, kMargin.z, 0.60f), a), 0.0f, 0);
+    }
+    // From there to "Back to pits" (cooldown_laps more), where the fuel stops by itself. Inside the bar, thin white stripes.
     if (v.finish_box_from >= 0.0f && v.finish_box_from < v.capacity && v.finish_box_to > v.finish_box_from)
     {
         const ImVec2 f0(at_px(v.finish_box_from), b0.y), f1(at_px(v.finish_box_to), b1.y);
         stripes(dl, f0, f1, b0.x, stripe_gap, stripe_w, col(ImVec4(1.0f, 1.0f, 1.0f, 0.70f), a));
         inner_rect(dl, f0, f1, col(kWhite, a), line);
     }
-    // Short fuel: the least for this stop, up to a lap more. Dotted.
-    if (v.short_from > 0.0f && v.short_from < v.capacity)
+    if (v.flag_at >= 0.0f && v.flag_at < v.capacity && v.finish_box_from > v.flag_at)
     {
-        const float in = 1.0f * s;
-        const ImVec2 f0(at(v.short_from) + in, b0.y + in), f1(at(std::min(v.short_to, v.capacity)) - in, b1.y - in);
-        dotted_rect(dl, f0, f1, 4.0f * s, 3.0f * s, 2.0f * s, col(kWhite, a));
+        const float x = at_px(v.finish_box_from);
+        dl->AddRectFilled(ImVec2(x - std::max(3.0f, std::round(3.5f * s)), b0.y), ImVec2(x, b1.y), col(kMargin, a), 0.0f, 0);
     }
+    // Short fuel: the least for this stop, a dotted line down to its "Min" under the bar.
+    const bool min_line = v.short_from > 0.0f && v.short_from < v.capacity;
+    if (min_line)
+        dashed_line(dl, ImVec2(at_px(v.short_from), b0.y), ImVec2(at_px(v.short_from), b1.y + 5.0f * s), 4.0f * s, 3.0f * s, 2.0f * s, col(kWhite, a));
     text(dl, 20.0f * s, ImVec2(cx, (b0.y + b1.y) * 0.5f), col(kWhite, a), litres);
 
     // The ruler: minutes of driving from the pit exit, 0 at the empty end. The flag and the cloud at their minute, with its number.
@@ -311,7 +316,7 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
         in.gap = 3.0f * s;
         in.min_tick_px = 6.0f * s;
         in.label_gap = 8.0f * s;
-        const float flag_l = v.flag_at;   // v0.41: where the green starts
+        const float flag_l = v.flag_at;
         const float rain_l = v.rain_minutes >= 0.0f ? v.rain_minutes * v.per_minute : -1.0f;
         if (flag_l >= 0.0f && flag_l <= v.capacity)
         {
@@ -406,7 +411,7 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
     // v0.41: under the bar, "Finish" left of the flag's line and "Back to pits" right of the white box's end, each with a short tick.
     {
         const float lsize = 13.0f * s, gap = 3.0f * s, ly = b1.y + 3.0f * s + lsize * 0.5f;
-        float f0 = -1.0f, f1 = -1.0f;
+        float f0 = -1.0f, f1 = -1.0f, e0 = -1.0f, e1 = -1.0f;
         if (v.flag_at >= 0.0f && v.flag_at <= v.capacity)
         {
             const float fx = at_px(v.flag_at), tw = text_w(lsize, "Finish");
@@ -423,7 +428,19 @@ pitmod::layout::Rect pitmod::fuel_bar_draw::draw(const FuelBar::View &view, cons
             {
                 dl->AddLine(ImVec2(ex, b1.y), ImVec2(ex, b1.y + 5.0f * s), col(kWhite, a * 0.9f), line);
                 text_left(dl, lsize, x0, ly, col(kWhite, a), "Back to pits");
+                e0 = x0;
+                e1 = x0 + tw;
             }
+        }
+        if (min_line)   // right of its line, or left of it if something is there
+        {
+            const float mx = at_px(v.short_from), tw = text_w(lsize, "Min");
+            for (const float x0 : {mx + gap, mx - gap - tw})
+                if (x0 >= b0.x && x0 + tw <= b1.x && !pitmod::Ruler::touch(x0, x0 + tw, f0, f1, gap) && !pitmod::Ruler::touch(x0, x0 + tw, e0, e1, gap))
+                {
+                    text_left(dl, lsize, x0, ly, col(kWhite, a), "Min");
+                    break;
+                }
         }
     }
     // The fuel now: the only thing that sticks out of the bar.

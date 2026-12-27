@@ -382,10 +382,11 @@ namespace
             r[1] = 2;
             std::memcpy(r + 8, request == 3 ? &tyres : &compound, 4);
         }
-        if (request == 25)
+        const float litres = 35.0f;
+        if (request == 25 || request == 0)
         {
             r[1] = 3;
-            std::memcpy(r + 8, &state, 4);
+            std::memcpy(r + 8, request == 0 ? &litres : &state, 4);
         }
         return 0;
     }
@@ -484,7 +485,20 @@ namespace
             CHECK(std::count_if(g_full.begin(), g_full.end(), [](const Full &g) { return g.request == 31 || g.request == 32; }) == (odd ? 4 : 0));
             CHECK(odd ? !take_learned(&learned) : take_learned(&learned) && learned.compound == 5 && learned.front == 0.732f && learned.rear == 0.766f);
             CHECK(!take_learned(&learned));
-            log.take();
+            // v1.1.21: the litres the crew was told (#0), for the fuel bar's box. Also when it asked just before we saw the car stop.
+            CHECK(stop_facts().fuel_told == -1.0f);
+            ask(0);
+            CHECK(stop_facts().fuel_told == 35.0f);
+            log.left(g_ms);
+            CHECK(stop_facts().fuel_told == -1.0f);
+            log.stopped(g_ms + 60000);                                       // the next stop: not the last one's litres
+            CHECK(stop_facts().fuel_told == -1.0f);
+            log.left(g_ms + 61000);
+            g_ms += 90000;
+            ask(0);
+            log.stopped(g_ms + 20);
+            CHECK(stop_facts().fuel_told == 35.0f);
+            log.reset();
         }
         VirtualFree(image, 0, MEM_RELEASE);
     }
@@ -670,6 +684,215 @@ namespace
         VirtualFree(image, 0, MEM_RELEASE);
     }
 
+    // v1.1.0: the questions of a stop with damage, in the order of the log of 20 Dec 02:15 (aero 0.282, suspension FR 0.914), asked the way
+    // the crew's script does it: #40 to #42 only after a yes to #4, #34 only after a yes to #14.
+    float g_aero = 0, g_susp[4] = {};
+    bool g_parts = false, g_bad_number = false;
+    std::vector<int> g_asked;
+    uint64_t damaged_car(void *, int request, void *result, void **values)
+    {
+        g_asked.push_back(request);
+        auto *r = static_cast<uint8_t *>(result);
+        if (r[0] == 1)
+            return 0;
+        int w = 0;
+        if (values[1] != nullptr && static_cast<uint8_t *>(values[1])[1] == 2)
+            std::memcpy(&w, static_cast<uint8_t *>(values[1]) + 8, 4);
+        const auto yes = [&](bool b) { r[1] = 1; r[8] = b ? 1 : 0; };
+        const auto num = [&](float f) { r[1] = g_bad_number ? 2 : 3; std::memcpy(r + 8, &f, 4); };
+        switch (request)
+        {
+        case 3: r[1] = 2; break;                        // 0: no new tyres
+        case 4: yes(g_aero > 0); break;
+        case 13: yes(g_parts); break;
+        case 14: yes(g_susp[w] > 0); break;
+        case 6: case 15: yes(true); break;
+        case 5: case 7: case 8: case 9: case 10: case 11: case 12: yes(false); break;
+        case 17: num(g_aero); break;
+        case 18: num(0.01f); break;
+        case 21: num(g_susp[w]); break;
+        default: break;
+        }
+        return 0x77;
+    }
+
+    void repairs_through_the_hook()
+    {
+        namespace rp = pitmod::repair;
+        auto *image = static_cast<uint8_t *>(VirtualAlloc(nullptr, 0x700000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        CHECK(image != nullptr);
+        if (image == nullptr)
+            return;
+        const void *drivers = g_drivers, *car = g_car;
+        uint8_t code[11] = {0x48, 0xB8};
+        std::memcpy(code + 2, &drivers, 8);
+        code[10] = 0xC3;
+        std::memcpy(image + 0x629710, code, sizeof(code));
+        std::memcpy(g_drivers + 0xF40, &car, 8);
+        int crew = 5, object = 0;
+        const void *crew_ptr = &crew;
+        uint8_t self[16] = {};
+        self[1] = 7;
+        std::memcpy(self + 8, &crew_ptr, 8);
+        g_ms = 100000;
+        CrewLog &log = use_for_test(image, &damaged_car, &made_up_clock);
+
+        struct Repairs { bool aero = false, wheel[4] = {}, engine = false, brake[4] = {}; };
+        uint8_t first = 0;                              // result[0]: 1 = the script takes no answer
+        const auto ask = [&](int request, int wheel = -1) {
+            uint8_t result[16] = {}, a[16] = {};
+            result[0] = first;
+            a[1] = 2;
+            std::memcpy(a + 8, &wheel, 4);
+            void *values[4] = {self, wheel >= 0 ? a : nullptr, nullptr, nullptr};
+            CHECK(hooked_call(&object, request, result, values) == (first == 1 ? 0u : 0x77u));
+            for (int i = 9; i < 16; ++i)
+                CHECK(result[i] == 0 || result[1] == 3 || result[1] == 2);
+            return result[1] == 1 && result[8] != 0;
+        };
+        const auto stop = [&] {
+            Repairs r;
+            ask(24);
+            ask(3);
+            const bool body = ask(4);
+            ask(13);
+            if (body)
+                for (int q : {40, 17, 41, 42})
+                    ask(q), r.aero = true;
+            ask(5);
+            if (ask(6))
+                r.engine = true;
+            for (int q : {7, 8, 9, 10, 11, 12, 18, 37})
+                ask(q);
+            for (int w = 0; w < 4; ++w)
+            {
+                if (ask(14, w))
+                    ask(34, w), ask(21, w), r.wheel[w] = true;
+                if (ask(15, w))
+                    ask(35, w), r.brake[w] = true;
+            }
+            ask(28);
+            return r;
+        };
+        const auto lines = [&](const char *what) {
+            int n = 0;
+            for (const auto &l : log.take())
+                n += l.find(what) != std::string::npos ? 1 : 0;
+            return n;
+        };
+        const auto others = [](const Repairs &r) { return r.engine && r.brake[0] && r.brake[1] && r.brake[2] && r.brake[3]; };
+        const auto box = [&] {                          // REPAIRING on the fuel bar, 5 s into a stop without tyres and fuel
+            for (int i = 0; i < 100; ++i)
+                repair_tick(g_ms += 50, true);
+            return button_state(g_ms).repair_box;
+        };
+        rp::Settings s;
+        rp::Stop done;
+        g_aero = 0.282f;
+        g_susp[1] = 0.914f;
+
+        // Not allowed: every call and answer as the game gives it, nothing extra asked, no line.
+        g_asked.clear();
+        Repairs r = stop();
+        const size_t plain = g_asked.size();
+        CHECK(r.aero && r.wheel[1] && !r.wheel[0] && others(r) && lines("Repair control") == 0 && !take_repair_stop(&done));
+        set_repair_control(g_ms, s, false);
+        g_asked.clear();
+        r = stop();
+        CHECK(r.aero && r.wheel[1] && g_asked.size() == plain && lines("Repair control") == 0);
+
+        // Repairs OFF, the default: no aero and no suspension, whatever the damage; engine and brakes as the game wants.
+        set_repair_control(g_ms, s, true);
+        r = stop();
+        CHECK(!r.aero && !r.wheel[1] && others(r) && !box());
+        CHECK(take_repair_stop(&done) && done.aero_skipped && done.wheels_asked == 2 && done.wheels_skipped == 2);
+        CHECK(lines("repairs OFF -> skipped") == 2);
+
+        // ON without limits: exactly the game's own stop, nothing extra asked, no line.
+        s.on = true;
+        set_repair_control(g_ms, s, true);
+        g_asked.clear();
+        r = stop();
+        CHECK(r.aero && r.wheel[1] && others(r) && g_asked.size() == plain && lines("Repair control") == 0 && !take_repair_stop(&done));
+        s.custom = true;
+
+        // ON with limits: aero 28 % is under 50 %, the suspension is over 30 %.
+        set_repair_control(g_ms, s, true);
+        r = stop();
+        CHECK(!r.aero && r.wheel[1] && !r.wheel[0] && others(r));
+        CHECK(take_repair_stop(&done) && done.aero_skipped && done.aero == 0.282f && done.wheels_asked == 2 && done.wheels_skipped == 0 && done.suspension[1] == 0.914f && !done.parts_off);
+        CHECK(!take_repair_stop(&done));
+        const auto text = log.take();
+        const auto has = [&](const char *t) { return std::any_of(text.begin(), text.end(), [&](const std::string &l) { return l.find(t) != std::string::npos; }); };
+        CHECK(has("Repair control: aero 0.282 < limit 0.50 -> skipped (#4 no)") && has("Repair control: suspension FR 0.914 >= limit 0.30 -> repaired (#14(1) yes)"));
+        CHECK(has("#4 () -> no"));                      // the log shows what the crew was told
+        CHECK(box());                                   // the suspension is still repaired
+
+        // Everything under its limit: all skipped, no REPAIRING.
+        g_susp[1] = 0.1f;
+        set_repair_control(g_ms, s, true);
+        r = stop();
+        CHECK(!r.aero && !r.wheel[1] && others(r) && !box());
+        CHECK(take_repair_stop(&done) && done.aero_skipped && done.wheels_skipped == 2);
+
+        // Over the limits: repaired.
+        g_aero = 0.67f;
+        set_repair_control(g_ms, s, true);
+        CHECK(stop().aero && box());
+
+        // Per part: never and always.
+        s.aero.mode = rp::Mode::never;
+        s.suspension[1].mode = rp::Mode::always;
+        s.suspension[2].mode = rp::Mode::never;
+        g_susp[2] = 0.95f;
+        set_repair_control(g_ms, s, true);
+        r = stop();
+        CHECK(!r.aero && r.wheel[1] && !r.wheel[2]);
+
+        // A body part has come off: #13 stays yes, it is only noted.
+        g_parts = true;
+        log.take();
+        set_repair_control(g_ms, s, true);
+        r = stop();
+        CHECK(!r.aero && lines("a body part has come off") == 1 && take_repair_stop(&done) && done.parts_off);
+        g_parts = false;
+
+        // An undamaged car: nothing to decide, and a no is never made a yes.
+        g_aero = 0;
+        std::memset(g_susp, 0, sizeof(g_susp));
+        set_repair_control(g_ms, s, true);
+        r = stop();
+        CHECK(!r.aero && !r.wheel[0] && !take_repair_stop(&done));
+
+        // The game's number makes no sense: with a limit the crew repairs.
+        g_aero = 0.1f;
+        g_bad_number = true;
+        s = {};
+        s.on = s.custom = true;
+        set_repair_control(g_ms, s, true);
+        CHECK(stop().aero);
+        g_bad_number = false;
+
+        // The permission runs out when the monitor says nothing any more.
+        set_repair_control(g_ms, s, true);
+        g_ms += kRepairMs - 1;
+        CHECK(!stop().aero);
+        g_ms += 1;
+        CHECK(stop().aero);
+
+        // Another car's crew, and a call whose answer nobody wants: untouched.
+        set_repair_control(g_ms, s, true);
+        crew = 6;
+        g_asked.clear();
+        CHECK(ask(4) && g_asked.size() == 1);
+        crew = 5;
+        first = 1;
+        CHECK(!ask(4));
+        first = 0;
+        CHECK(!ask(4));
+        VirtualFree(image, 0, MEM_RELEASE);
+    }
+
     void text_under_the_bar()
     {
         pitmod::crew_log::ButtonState s;
@@ -758,6 +981,7 @@ int main()
     rear_tyres_through_the_hook();
     tyres_while_the_crew_is_silent();
     crew_finishes_through_the_hook();
+    repairs_through_the_hook();
     text_under_the_bar();
     game_file_matches();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

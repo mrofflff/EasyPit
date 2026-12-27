@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in EasyPit doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time! The log file helps the most, so please attach it at the bottom.
+  - type: input
+    id: modversion
+    attributes:
+      label: EasyPit version
+      description: Shown in the game under Home > Add-ons > EasyPit
+      placeholder: e.g. 1.1.0
+    validations: { required: true }
+  - type: input
+    id: gameversion
+    attributes:
+      label: AMS2 version
+      description: Shown at the bottom of the game's main menu
+      placeholder: e.g. 1.7.0.25
+    validations: { required: true }
+  - type: input
+    id: cartrack
+    attributes:
+      label: Car and track
+      placeholder: e.g. BMW M8 GTE, Spielberg
+    validations: { required: true }
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options: [Tyre menu, Fuel bar / automatic fuel, Pit button, Repairs, VR, Buttons / controls, Install / ReShade, Something else]
+    validations: { required: true }
+  - type: dropdown
+    id: display
+    attributes:
+      label: Display
+      options: [Flat screen, VR (SteamVR)]
+    validations: { required: true }
+  - type: input
+    id: controller
+    attributes:
+      label: Wheel or controller
+      placeholder: e.g. gamepad, wheel model
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: A screenshot or short video helps too.
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log file
+      description: Drag EasyPit.log from your game folder into this box.
+    validations: { required: true }

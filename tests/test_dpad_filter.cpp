@@ -117,6 +117,13 @@ void wheel_bits()
     CHECK(f.apply_bits(0, false) == 0 && f.hidden() == 0);
     HoldFilter g;
     CHECK(g.apply(box6 | U, false) == U);
+
+    // v1.1.1: two groups. One ends while its button is held, the other goes on.
+    HoldFilter h;
+    CHECK(h.apply_some(box6 | next, box6 | next) == 0);
+    CHECK(h.apply_some(box6 | next, box6) == 0);        // next: held from before, still hidden
+    CHECK(h.apply_some(box6, box6) == 0 && h.apply_some(box6 | next, box6) == next);
+    CHECK(h.presses_hidden() == 2);
 }
 
 int main()

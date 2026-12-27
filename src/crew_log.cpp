@@ -58,6 +58,8 @@ namespace
     bool g_installed = false, g_was_in_box = false;
     CrewLog g_log;
 
+    constexpr uint64_t kToldBeforeMs = 1000;
+
     // For tick(): how the crew's last request was made. Its object is in a fixed place in the game.
     constexpr uint64_t kSilentMs = 100, kPlayingMs = 500;
     void *g_object = nullptr;
@@ -75,6 +77,11 @@ namespace
     std::atomic<bool> g_mod_done{false};
 
     std::atomic<CallFn> g_original{nullptr};
+
+    // v1.1.0 (repair_control.h), all under g_stop_mutex.
+    pitmod::repair::Settings g_repair;
+    uint64_t g_repair_until = 0;                // 0 = not allowed: the game decides
+    pitmod::repair::Stop g_repair_stop;
 
     std::atomic<bool> g_others_on{false};       // also off after an error; the player's own crew is not affected
     pitmod::OtherCrews g_others;
@@ -326,6 +333,79 @@ namespace
         return read_value(result);
     }
 
+    // The game's "yes" becomes the "no" it writes itself for an undamaged car (0x49E974: type 1 at +1, one byte at +8).
+    bool write_no(void *result)
+    {
+        __try
+        {
+            auto *r = static_cast<uint8_t *>(result);
+            if (r[0] == 1 || r[1] != 1)
+                return false;
+            r[8] = 0;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    // v1.1.0: the player's crew was told yes to #4 (aero damage) or #14 (suspension of a wheel). The damage comes from the game's own
+    // #17 / #21, which only read it and which the crew asks next anyway.
+    void repair_answer(void *object, void **values, void *result, Call *c)
+    {
+        namespace rp = pitmod::repair;
+        rp::Settings s;
+        {
+            std::lock_guard<std::mutex> lock(g_stop_mutex);
+            if (!g_repair.changes_answers() || c->ms >= g_repair_until)
+                return;
+            s = g_repair;
+        }
+        const bool aero = c->request == 4;
+        const int wheel = !aero && c->in[0].type == Value::Type::integer && c->in[0].bits < 4 ? static_cast<int>(c->in[0].bits) : -1;
+        if (!aero && wheel < 0)
+            return;
+        const Value v = aero ? ask(object, values, 17) : ask(object, values, 21, whole(wheel));
+        const float damage = number(v);
+        const bool known = v.type == Value::Type::number && std::isfinite(damage) && damage > 0;
+        rp::Decision d = aero ? rp::aero(s, damage, known) : rp::suspension(s, wheel, damage, known);
+        if (d.skip && !write_no(result))
+        {
+            d.skip = false;
+            d.text += ", BUT the answer could not be changed: the game decides";
+        }
+        if (d.skip)
+            c->out.bits = 0;
+        g_log.note(d.text);
+        std::lock_guard<std::mutex> lock(g_stop_mutex);
+        if (aero)
+        {
+            g_repair_stop.aero_asked = true;
+            g_repair_stop.aero_skipped = d.skip;
+            g_repair_stop.aero = damage;
+        }
+        else
+        {
+            const unsigned bit = 1u << wheel;
+            g_repair_stop.wheels_asked |= bit;
+            g_repair_stop.wheels_skipped = d.skip ? g_repair_stop.wheels_skipped | bit : g_repair_stop.wheels_skipped & ~bit;
+            g_repair_stop.suspension[wheel] = damage;
+        }
+    }
+
+    // A body part has come off (#13): not changed, only noted, because the crew may then repair the body although #4 was no.
+    void parts_off()
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_stop_mutex);
+            if (!g_repair_stop.aero_skipped || g_repair_stop.parts_off)
+                return;
+            g_repair_stop.parts_off = true;
+        }
+        g_log.note("Repair control: a body part has come off (#13 yes, not changed): the crew may still repair the body");
+    }
+
     // Two tyres (front: 0 and 1, rear: 2 and 3), with the requests, values and order the crew uses for them (tests H to J). First the
     // compound of both: if an answer is not what it should be, nothing is done and the crew has to do it. *kind 0: any, filled in.
     bool fit_tyres(void *object, void **args, int first, int *kind, float left, float right)
@@ -469,6 +549,8 @@ uint64_t pitmod::crew_log::hooked_call(void *object, int request, void *result, 
         g_count.reset();                    // the first question of every stop
         g_count_told = {};
         g_count_off = false;
+        std::lock_guard<std::mutex> lock(g_stop_mutex);
+        g_repair_stop = {};
     }
     else if (request == 36)
         count_step(values, q.value);
@@ -509,6 +591,13 @@ uint64_t pitmod::crew_log::hooked_call(void *object, int request, void *result, 
         r = original(object, request, result, values);
     if (!read_out(result, &c))
         return r;
+    if (c.out.type == Value::Type::boolean && c.out.bits != 0)
+    {
+        if (request == 4 || request == 14)
+            repair_answer(object, values, result, &c);
+        else if (request == 13)
+            parts_off();
+    }
     g_log.add(c);
     if (request == 0)
         g_count.target(number(c.out));      // what the crew will count to
@@ -596,6 +685,9 @@ CrewLog &pitmod::crew_log::use_for_test(uint8_t *image, CallFn original, uint64_
     g_count.reset();
     g_count_off = false;
     g_count_told = {};
+    g_repair = {};
+    g_repair_until = 0;
+    g_repair_stop = {};
     g_button = g_button_known = true;
     g_base = image;
     g_original = original;
@@ -749,6 +841,10 @@ CrewLog::Facts CrewLog::facts()
     if (m_seen[30][0].calls > 0)
         f.lift = number(m_seen[30][0].last.in[0]);
     f.done = m_seen[29][0].calls > 0;
+    // Asked once, right at the start: that can be just before stopped(), so by its time, not by its count.
+    const Seen &told = m_seen[0][0];
+    if (told.used && told.last.ms + kToldBeforeMs >= m_box_at && told.last.out.type == Value::Type::number)
+        f.fuel_told = number(told.last.out);
     return f;
 }
 
@@ -846,6 +942,23 @@ void pitmod::crew_log::set_crew_finish(bool on)
 {
     std::lock_guard<std::mutex> lock(g_stop_mutex);
     g_crew_finish = on;
+}
+
+void pitmod::crew_log::set_repair_control(uint64_t now_ms, const repair::Settings &s, bool allowed)
+{
+    std::lock_guard<std::mutex> lock(g_stop_mutex);
+    g_repair = s;
+    g_repair_until = allowed && s.changes_answers() ? now_ms + kRepairMs : 0;
+}
+
+bool pitmod::crew_log::take_repair_stop(repair::Stop *s)
+{
+    std::lock_guard<std::mutex> lock(g_stop_mutex);
+    if (!g_repair_stop.any())
+        return false;
+    *s = g_repair_stop;
+    g_repair_stop = {};
+    return true;
 }
 
 void pitmod::crew_log::set_car(const CrewStop::Car &car)
@@ -1011,8 +1124,8 @@ void pitmod::crew_log::update(uint64_t now_ms, bool in_box)
     for (const std::string &s : g_log.take())
     {
 #if !PITMOD_DEV
-        if (!s.starts_with("Pit button:"))
-            continue;                  // the release keeps what the pit button did; every call of the crew only goes to the dev log
+        if (!s.starts_with("Pit button:") && !s.starts_with("Repair control:"))
+            continue;                  // the release keeps what the pit button and the repair control did; every call of the crew only goes to the dev log
 #endif
         log::line("%s", s.c_str());
     }

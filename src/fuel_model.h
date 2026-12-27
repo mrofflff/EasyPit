@@ -69,6 +69,7 @@ namespace pitmod
             float estimate_margin = 0.5f; // the same while the use per lap is only an estimate ...
             float estimate_margin_lap = 0.2f;   // ... and once that comes from a full lap or more
             float cooldown_laps = 1.0f;   // laps of fuel to have left at the finish
+            bool safety_margin = true;    // v1.1.16: off: none of the three margins above, exactly the need (the bar, the zones, the litres)
         };
 
         // What a given amount of fuel means right now.
@@ -86,10 +87,11 @@ namespace pitmod
             Zone zone = Zone::unknown;
         };
 
-        // v0.45: what the pit stop asks for. true: up to "Back to pits" on the fuel bar, (the need + cooldown_laps) x (1 + margin), so
+        // v0.45: what the pit stop asks for. true: up to "Back to pits" on the fuel bar, the need x (1 + margin) + cooldown_laps (v1.1.21:
+        // the margin is only on the fuel to the finish; the extra laps are for driving back, they get none on top), so
         // leaving with it reaches the end of the white box. false: as before v0.45, the need + cooldown_laps, or the margin if that is more.
         static constexpr bool kAskToBackToPits = true;
-        // Litres in the tank at "Back to pits" for this outlook: the finish and cooldown_laps more, with its margin. -1 = no target.
+        // Litres in the tank at "Back to pits" for this outlook: the finish with its margin, and cooldown_laps more. -1 = no target.
         float back_to_pits(const Outlook &o) const;
 
         void update(const Sample &s);
@@ -98,7 +100,7 @@ namespace pitmod
         // fuel < 0: what is in the tank now. target_race_minutes < 0: end of the race.
         Outlook outlook(float fuel = -1, float target_race_minutes = -1) const;
 
-        // Whole litres to ask for at a pit stop so the car reaches the end of the race with cooldown_laps left, the margin on top of both (v0.45, kAskToBackToPits: "Back to pits" on the fuel bar).
+        // Whole litres to ask for at a pit stop so the car reaches the end of the race with its margin, and cooldown_laps more (kAskToBackToPits: "Back to pits" on the fuel bar).
         // The full capacity when that is not enough or the need is not known yet (the game stops at a full tank). -1 outside a race: leave the game's amount alone.
         int pit_litres() const;
         // The same to reach the end of the lap the rain starts in, with the margin, never more than pit_litres(). -1: not a race, or not known.

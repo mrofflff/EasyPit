@@ -28,7 +28,9 @@
 #include "input_probe.h"
 #include "rain_forecast.h"
 #include "rear_tyres.h"
+#include "damage_draw.h"
 #include "damage_log.h"
+#include "pit_signals.h"
 #include "layout_edit.h"
 #include "log.h"
 #include "names.h"
@@ -36,7 +38,10 @@
 #include "shm_reader.h"
 #include "tyre_menu.h"
 #include "tyre_menu_draw.h"
+#include "tab_draw.h"
+#include "fuel_request.h"
 #include "tyre_names.h"
+#include "vr_draw.h"
 #include "vr_setup.h"
 #include "wheel_layout.h"
 #if PITMOD_DEV   // testing features, not in the release
@@ -131,34 +136,42 @@ namespace
         bool dpad_filter = false;            // the game does not see the D-pad while our menu is open; off until tested in the game
         bool log_presses = false;            // every press on a wheel, gamepad or button box goes to the log (read only)
         bool damage_log = true;              // v0.47.0, test D0b: damage around pit stops and next to the crew's repair requests (read only)
+        bool pit_signals = false;            // v1.1.5, test PL1: what the game knows on the way into the pits (read only)
+        bool set_tyre = true;                // Step 6: a confirmed tyre is set in the game
+        bool wait_for_crew = true;           // v0.35.0: after a press the car never goes sooner than the crew alone would let it (crew_stop.h)
+        bool crew_finish = true;             // v0.37.0: a press ends the crew's own fuel count, the crew finishes the stop (fuel_count.h)
 #else
         static constexpr bool show_panel = false, show_dpad_panel = false, record = false, probe = false, pretend_unknown = false, force_red = false,
-            fuel_choice = false, crew_log = false, all_crews = false, shots = false, log_presses = false, damage_log = false;
+            fuel_choice = false, crew_log = false, all_crews = false, shots = false, log_presses = false, damage_log = false, pit_signals = false;
         static constexpr unsigned int dpad_debounce_ms = static_cast<unsigned int>(pitmod::DPadInput::kDefaultDebounceMs);
         // Tested in the game and passed: always on in the release.
         static constexpr bool clean_setups = true, protect_setups = true, leave_early = true, leave_early_race = true, no_tyre_default = true,
             compound_layout = true, dpad_filter = true;
+        // v1.1.15: no longer options for players; SetTyre, WaitForCrew and CrewFinish in ReShade.ini are not read.
+        static constexpr bool set_tyre = true, wait_for_crew = true, crew_finish = true;
 #endif
         bool tyre_menu = true;
         bool fuel_bar = true;                // Step 8: big fuel bar in the box
         unsigned int fuel_bar_bottom_px = pitmod::fuel_bar_draw::kBottomPx;   // only until the bar is moved in the edit mode
         pitmod::layout::Element fuel_bar_at{.alpha = pitmod::fuel_bar_draw::kAlpha};
+        pitmod::layout::Element damage_at{.alpha = pitmod::damage_draw::kBoxAlpha};   // v1.1.0: the repair box
         pitmod::layout::Element menu_at{.alpha = pitmod::tyre_menu_draw::kAlpha};
+        pitmod::layout::Grid grid;           // v1.1.14: of the edit mode on the flat screen (ini ScreenGrid, ScreenGridPx)
         float rain_minute = 0.0f;            // race minute when rain is expected, typed in by the driver, used if the forecast can't be read; 0 = off
         bool rain_forecast = true;           // Step 9: rain marker from the game's forecast (read only)
         float cooldown_laps = 1.0f;          // laps of fuel to have left at the finish
+        bool fuel_margin = true;             // v1.1.16: the safety margin on top of the fuel needed (fuel_model.h); the driver may turn it off
         bool aim_for_rain = false;           // the zones and texts of the bar are for reaching the rain, not the finish
-        bool set_tyre = true;                // Step 6: a confirmed tyre is set in the game
-        bool set_fuel = true;                // the confirmed tyre also sets the litres to add (v0.38.0: on by default, an ini value wins)
-        bool wait_for_crew = true;           // v0.35.0: after a press the car never goes sooner than the crew alone would let it (crew_stop.h)
-        bool crew_finish = true;             // v0.37.0: a press ends the crew's own fuel count, the crew finishes the stop (fuel_count.h)
+        bool set_fuel = true;                // a pit request sets the litres to add, with or without a tyre pick (v0.38.0: on by default, an ini value wins)
+        pitmod::repair::Settings repair;     // v1.1.0, Damage tab: repairs ON / OFF (default), or by custom limits (repair_control.h)
+        bool repair_box_always = false;      // v1.1.18: the repair box stays on the screen while driving, not only for a stop (ini RepairBoxAlways)
+        int repair_box_show = pitmod::repair::kShowAlways;   // v1.1.18, with Always: the stop of the slider "Show for" (ini RepairBoxShowFor, seconds, 0 = always)
         unsigned int pit_button = 0x2000;    // its bit in mJoyPad0
         bool wheel_input = true;             // the buttons in g_binds move our menu and are the pit button
         bool hide_wheel_buttons = true;      // the game does not see the wheel buttons that move our menu while it is open
         unsigned int menu_bottom_px = pitmod::tyre_menu_draw::kBottomPx;      // the same for the tyre menu
-        bool vr_panel = false;               // Experimental: the bar and the menu in the headset (EasyPitVR.dll), off by default
-        int vr_menu_x_cm = -25, vr_menu_y_cm = 0, vr_menu_z_cm = 85;  // where the tyre menu is in VR, from the eyes at the last SteamVR recentre;
-                                                                    // v0.49.3: left of the middle at eye height, as on the flat screen (was 0 / -45 / 90)
+        bool vr_panel = false;               // the bar, the menu and the repair box in the headset (EasyPitVR.dll), off by default
+        pitmod::vr_draw::State vr;           // v1.1.11, VR tab: where each of them is in the headset, and the grid of its pictures
         // v0.38.0/v0.39.0, work in progress: the driver's own tyre layout (cross, row, 2 + 2, all 6, custom), off by default.
         bool custom_layout = false;
         pitmod::TyreLayout tyre_layout;
@@ -255,6 +268,7 @@ namespace
     bool g_tyre_install_failed = false;
     bool g_tyre_sent = false;
     bool g_editing = false;              // the layout is being edited: sample content, and the mouse moves the elements
+    bool g_edit_damage_only = false;     // v1.1.12: from the Damage tab, only its box; else (Layout tab) all three
     bool g_no_tyre_due = false;          // a new pit request: "no tyre change" still has to go to the game
     // v0.49.1, after a stop (update_after_stop):
     pitmod::AfterStop g_after_stop;
@@ -591,7 +605,19 @@ namespace
         g_tyre.status = pitmod::game_tyre::Status::pending;   // not the previous result, until the next poll
     }
 
-    void send_pick(pitmod::Compound tyre, int litres) { send_to_game(pitmod::game_tyre::to_game(tyre), litres); }
+    pitmod::FuelRequest g_fuel_request;
+
+    void send_pick(pitmod::Compound tyre, int litres)
+    {
+        if (!g_settings.set_tyre)      // dev: only a preview; the game may still be connected for the fuel
+        {
+            g_tyre_sent = false;
+            return;
+        }
+        send_to_game(pitmod::game_tyre::to_game(tyre), litres);
+        if (g_tyre_sent && litres >= 0)
+            g_fuel_request.sent();
+    }
 
     // The fuel that goes with a tyre, or with no tyre: to the finish, or -1 = leave it alone.
     int fuel_with_tyre() { return g_settings.set_fuel ? g_fuel.pit_litres() : -1; }
@@ -612,8 +638,10 @@ namespace
         if (!g_no_tyre_due || !g_menu.consuming() || !gt::installed())
             return;
         g_no_tyre_due = false;
-        if (!g_settings.no_tyre_default)
+#if PITMOD_DEV
+        if (!g_settings.no_tyre_default || !g_settings.set_tyre)
             return;
+#endif
         const char *why = sm.mPitMode == ams2::PIT_MODE_IN_PIT ? "the car is already in the box" :
             !gt::saved_known() || !gt::setter().cleanup_works() ? "the saved pit setups can't be protected" : "";
         if (*why != '\0')
@@ -625,6 +653,35 @@ namespace
         send_to_game(gt::tyre_none, litres);
         log_fuel_request(litres);
         pitmod::log::line("No tyre change: new pit request, None sent to the game%s", litres >= 0 ? " with the fuel" : ", fuel left as it is");
+    }
+
+    // v1.1.15: "Stop fuelling automatically" on its own: with the tyre menu off (or nothing that sends "no tyre change" above) the litres
+    // go to the game with the tyre that is already in its pit plan. A later tyre pick still replaces both.
+    void update_fuel_request(const ams2::SharedMemory &sm)
+    {
+        namespace gt = pitmod::game_tyre;
+        const bool with_none = g_settings.tyre_menu && g_settings.set_tyre && g_settings.no_tyre_default;
+        pitmod::FuelRequest::Inputs in;
+        in.active = g_settings.set_fuel && !with_none && g_guard.active();
+        in.ready = gt::installed();
+        in.playing = sm.mGameState == ams2::GAME_INGAME_PLAYING;
+        in.requested = sm.mPitSchedule == ams2::PIT_SCHEDULE_PLAYER_REQUESTED;
+        in.no_request = sm.mPitSchedule == ams2::PIT_SCHEDULE_NONE || sm.mGameState == ams2::GAME_INGAME_RESTARTING || !g_guard.active();
+        in.in_box = sm.mPitMode == ams2::PIT_MODE_IN_PIT;
+        in.leaving = sm.mPitMode == ams2::PIT_MODE_DRIVING_OUT_OF_PITS;
+        in.litres = fuel_with_tyre();
+        if (!g_fuel_request.update(in))
+            return;
+        const char *why = !gt::saved_known() || !gt::setter().cleanup_works() || !(g_settings.protect_setups || g_settings.no_tyre_default)
+            ? "the saved pit setups can't be protected" : g_tyre_names_bad ? "the tyre numbers don't match their names for this car" : "";
+        if (*why != '\0')
+        {
+            pitmod::log::line("Fuel only: NOT set: %s", why);
+            return;
+        }
+        send_to_game(gt::tyre_keep, in.litres);
+        log_fuel_request(in.litres);
+        pitmod::log::line("Fuel only: new pit request, the fuel sent to the game, the tyre in its pit plan stays");
     }
 
     // v0.49.1 (after_stop.h): after every stop the tyre in the game's pit plan goes back to what it was before the mod's first
@@ -655,7 +712,7 @@ namespace
     {
         namespace gt = pitmod::game_tyre;
         pitmod::AfterStop::Inputs a;
-        a.active = in.guard_active && g_settings.no_tyre_default && gt::installed();
+        a.active = in.guard_active && g_settings.set_tyre && g_settings.no_tyre_default && gt::installed();
         a.in_box = in.in_box;
         a.on_track = sm.mPitMode == ams2::PIT_MODE_NONE;
         a.no_request = sm.mPitSchedule == ams2::PIT_SCHEDULE_NONE;
@@ -708,7 +765,7 @@ namespace
     const char *tyres_now()
     {
         namespace gt = pitmod::game_tyre;
-        if (!g_settings.no_tyre_default || !gt::installed())
+        if (!g_settings.no_tyre_default || !g_settings.set_tyre || !gt::installed())
             return "";
         if (g_no_tyre_due || g_tyre.status == gt::Status::pending)
             return "...";
@@ -819,12 +876,12 @@ namespace
     // v0.42.0: Move right / Move left were Next / Previous. The old keys are read when the new ones are not there yet, and still written
     // (the same buttons), so that an older version of the mod keeps them.
     constexpr const char *kBindKeys[pitmod::kActions] = {"Bind_Up", "Bind_Down", "Bind_Left", "Bind_Right", "Bind_Pit", "Bind_Confirm", "Bind_MoveRight",
-        "Bind_MoveLeft", "Bind_Box1", "Bind_Box2", "Bind_Box3", "Bind_Box4", "Bind_Box5", "Bind_Box6"};
+        "Bind_MoveLeft", "Bind_Box1", "Bind_Box2", "Bind_Box3", "Bind_Box4", "Bind_Box5", "Bind_Box6", "Bind_AutoDamage"};
     constexpr const char *old_bind_key(int action)
     {
         return action == pitmod::kMoveRightAction ? "Bind_Next" : action == pitmod::kMoveLeftAction ? "Bind_Previous" : nullptr;
     }
-    static_assert(pitmod::kActions == pitmod::kBoxAction + pitmod::kMaxBoxes, "a button for each box of the own tyre layout");
+    static_assert(pitmod::kDamageAction == pitmod::kBoxAction + pitmod::kMaxBoxes && pitmod::kActions == pitmod::kDamageAction + 1, "a button for each box of the own tyre layout");
     std::array<uint32_t, pitmod::kActions> g_wheel_actions{};   // Confirm, Move right, Move left, box presses not yet given to the menu
     ULONGLONG g_layout_seen = 0;             // when the box editor of the own tyre layout was last drawn (it picks buttons too)
 
@@ -1036,14 +1093,18 @@ namespace
             g_wheel.pit.connected = true;
             if (nth == 0)
             {
-                // Every button our menu uses, not the pit button. The box buttons only while the own layout is on.
+                // Every button our menu uses and Repairs (marked: hidden while its own box is shown), not the pit button. The box buttons only while the own layout is on.
                 pitmod::dpad_hook::WheelMask m{id};
                 size_t k = 0;
                 for (size_t a = 0; a < pitmod::kActions; ++a)
-                    if (a != pitmod::kPitAction && (a < pitmod::kBoxAction || g_settings.custom_layout))
+                    if (a != pitmod::kPitAction && (a < pitmod::kBoxAction || a == pitmod::kDamageAction || g_settings.custom_layout))
                         for (const int n : b[a])
                             if (n != 0 && k < m.buttons.size())
+                            {
+                                if (a == pitmod::kDamageAction)
+                                    m.damage |= 1u << k;
                                 m.buttons[k++] = n;
+                            }
                 g_wheel.masks.push_back(m);
             }
             if (!fresh || !p.ok)
@@ -1142,6 +1203,8 @@ namespace
                 box.also = "light one box on";
             else if (a == pitmod::kMoveLeftAction)
                 box.also = "light one box back";
+            else if (a == pitmod::kDamageAction)
+                box.also = g_settings.repair.on ? "repairs: ON" : "repairs: OFF";
             for (int i = 0; i < pitmod::kSlots; ++i)
             {
                 const pitmod::Bind &b = g_binds.slot[static_cast<size_t>(a)][static_cast<size_t>(i)];
@@ -1196,6 +1259,8 @@ namespace
             view.tone = pitmod::binds_draw::Tone::good;
         }
         view.rotary = g_settings.rotary;
+        view.repairs_always = g_settings.repair_box_always;
+        view.hides_buttons = g_settings.hide_wheel_buttons;
         const pitmod::binds_draw::Out out = pitmod::binds_draw::draw(view, width);
         if (out.clear >= 0)
         {
@@ -1310,7 +1375,7 @@ namespace
                 pit = pitmod::button_label(b);
         std::string out = cross.empty() ? "Up, Down, Left, Right: the D-pad (or your controller)." : "Up, Down, Left, Right: " + cross + ", and the D-pad.";
         out += pit.empty() ? " Pit button: none, set it after the reset." : " Pit button: " + pit + ".";
-        return out + " Confirm, Move left / right and the box buttons are cleared.";
+        return out + " Confirm, Move left / right and the box buttons are cleared. Repairs keeps its button.";
     }
 
     // v0.46.2 (a reset was hard to find): asks first. v0.48.2: in Your buttons, the first of the buttons under the boxes. Brings back the last buttons with a pit
@@ -1547,6 +1612,61 @@ namespace
         reshade::set_config_value(nullptr, kSection, (n + "Scale").c_str(), e.scale);
         reshade::set_config_value(nullptr, kSection, (n + "Alpha").c_str(), e.alpha);
     }
+
+    // v1.1.11, the headset: VRFuelBarRight, ...Up, ...Depth (metres), ...Size, the same for VRTyreMenu and VRDamage; VRGrid, VRGridCm.
+    constexpr const char *kVrKeys[pitmod::vr_layout::kBoxes] = {"VRFuelBar", "VRTyreMenu", "VRDamage"};
+    void save_vr();
+    void load_vr()
+    {
+        namespace vl = pitmod::vr_layout;
+        float known = 0;
+        const bool first = !reshade::get_config_value(nullptr, kSection, "VRTyreMenuDepth", known);
+        if (first)
+        {
+            // An update from before v1.1.11: whoever used EasyPit in VR finds the menu and the bar where they were. The old values are
+            // only read. Everybody else gets the new defaults.
+            int x = vl::kOldMenuCm[0], y = vl::kOldMenuCm[1], z = vl::kOldMenuCm[2];
+            const bool moved_x = reshade::get_config_value(nullptr, kSection, "VRMenuXCm", x), moved_y = reshade::get_config_value(nullptr, kSection, "VRMenuYCm", y),
+                moved_z = reshade::get_config_value(nullptr, kSection, "VRMenuZCm", z);
+            if (g_settings.vr_panel || moved_x || moved_y || moved_z)
+            {
+                g_settings.vr.layout.at[vl::menu] = vl::from_old_menu(x, y, z);
+                g_settings.vr.layout.at[vl::bar] = vl::old_bar();
+                pitmod::log::line("VR: the places from the version before are kept (menu %d, %d, %d cm)", x, y, z);
+            }
+        }
+        for (int i = 0; i < vl::kBoxes; ++i)
+        {
+            vl::Place &p = g_settings.vr.layout.at[i];
+            const std::string n = kVrKeys[i];
+            reshade::get_config_value(nullptr, kSection, (n + "Right").c_str(), p.right);
+            reshade::get_config_value(nullptr, kSection, (n + "Up").c_str(), p.up);
+            reshade::get_config_value(nullptr, kSection, (n + "Depth").c_str(), p.depth);
+            reshade::get_config_value(nullptr, kSection, (n + "Size").c_str(), p.size);
+            p = vl::checked(p, i);
+        }
+        reshade::get_config_value(nullptr, kSection, "VRGrid", g_settings.vr.grid);
+        reshade::get_config_value(nullptr, kSection, "VRGridCm", g_settings.vr.grid_cm);
+        g_settings.vr.grid_cm = std::clamp(g_settings.vr.grid_cm, pitmod::vr_draw::kMinGrid, pitmod::vr_draw::kMaxGrid);
+        if (first)
+            save_vr();                          // so that this is done only once
+    }
+    void save_vr()
+    {
+        for (int i = 0; i < pitmod::vr_layout::kBoxes; ++i)
+        {
+            const pitmod::vr_layout::Place &p = g_settings.vr.layout.at[i];
+            const std::string n = kVrKeys[i];
+            reshade::set_config_value(nullptr, kSection, (n + "Right").c_str(), p.right);
+            reshade::set_config_value(nullptr, kSection, (n + "Up").c_str(), p.up);
+            reshade::set_config_value(nullptr, kSection, (n + "Depth").c_str(), p.depth);
+            reshade::set_config_value(nullptr, kSection, (n + "Size").c_str(), p.size);
+            PITMOD_DLOG("VR place: %s %.0f cm right, %.0f cm up, %.0f cm away, size %.0f%%", pitmod::vr_layout::kNames[i], p.right * 100.0f, p.up * 100.0f,
+                p.depth * 100.0f, p.size * 100.0f);
+        }
+        reshade::set_config_value(nullptr, kSection, "VRGrid", g_settings.vr.grid);
+        reshade::set_config_value(nullptr, kSection, "VRGridCm", g_settings.vr.grid_cm);
+    }
 #if PITMOD_DEV
     void log_layout(const char *what, const char *name, const pitmod::layout::Element &e)
     {
@@ -1557,8 +1677,10 @@ namespace
     }
 #endif
 
-    void set_editing(bool on)
+    void set_editing(bool on, bool damage_only = false)
     {
+        if (on)
+            g_edit_damage_only = damage_only;                // also while it is on: the other tab's button takes over
         if (on == g_editing)
             return;
         g_editing = on;
@@ -1567,28 +1689,43 @@ namespace
         {
             save_layout("FuelBar", g_settings.fuel_bar_at);   // also if the overlay was closed in the middle of a drag
             save_layout("Menu", g_settings.menu_at);
+            save_layout("Damage", g_settings.damage_at);
 #if PITMOD_DEV
+            log_layout("is", "repair box", g_settings.damage_at);
             log_layout("is", "fuel bar", g_settings.fuel_bar_at);
             log_layout("is", "tyre menu", g_settings.menu_at);
 #endif
         }
     }
 
-    // v0.43.0: the Screen tab's one big button: the tyre menu and the fuel bar on the screen, to drag.
+    // v1.1.14: one switch for both places that move boxes, off by default.
+    void grid_setting()
+    {
+        if (!pitmod::layout_edit::grid_settings(g_settings.grid))
+            return;
+        reshade::set_config_value(nullptr, kSection, "ScreenGrid", g_settings.grid.on);
+        reshade::set_config_value(nullptr, kSection, "ScreenGridPx", g_settings.grid.px);
+    }
+
+    // v0.43.0: the Layout tab's one big button (called Screen until v1.1.15): the tyre menu and the fuel bar on the screen, to drag.
     void layout_settings()
     {
         namespace le = pitmod::layout_edit;
         const float fs = ImGui::GetFontSize();
-        ImGui::PushStyleColor(ImGuiCol_Button, g_editing ? ImVec4(0.20f, 0.55f, 0.25f, 1.0f) : ImVec4(0.85f, 0.42f, 0.10f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g_editing ? ImVec4(0.25f, 0.65f, 0.30f, 1.0f) : ImVec4(0.95f, 0.52f, 0.18f, 1.0f));
+        const bool editing = g_editing && !g_edit_damage_only;
+        ImGui::PushStyleColor(ImGuiCol_Button, editing ? ImVec4(0.20f, 0.55f, 0.25f, 1.0f) : ImVec4(0.85f, 0.42f, 0.10f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, editing ? ImVec4(0.25f, 0.65f, 0.30f, 1.0f) : ImVec4(0.95f, 0.52f, 0.18f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.65f, 0.32f, 0.08f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-        if (ImGui::Button(g_editing ? "Done" : "Move the tyre menu and the fuel bar", ImVec2(std::min(ImGui::GetContentRegionAvail().x, fs * 26.0f), fs * 2.6f)))
-            set_editing(!g_editing);
+        const float grid_room = ImGui::GetFrameHeight() + ImGui::CalcTextSize("Grid").x + fs * 2.0f;
+        if (ImGui::Button(editing ? "Done" : "Move the menu, the fuel bar and the repair box", ImVec2(std::clamp(ImGui::GetContentRegionAvail().x - grid_room, fs * 6.0f, fs * 26.0f), fs * 2.6f)))
+            set_editing(!editing);
         ImGui::PopStyleColor(4);
-        if (!g_editing)
+        ImGui::SameLine();
+        grid_setting();
+        if (!editing)
         {
-            ImGui::TextDisabled("Shows both on the screen, to drag them where you want.");
+            ImGui::TextDisabled("Shows them on the screen, to drag them where you want.");
             return;
         }
         ImGui::TextWrapped("Drag them with the mouse. Move this window away if it is in front of them.");
@@ -1613,32 +1750,85 @@ namespace
         }
     }
 
+    // v1.1.12: the same for the repair box alone, in the Damage tab.
+    void damage_layout_settings()
+    {
+        const bool editing = g_editing && g_edit_damage_only;
+        if (ImGui::Button(editing ? "Done##movedamage" : "Move the repair box##movedamage"))
+            set_editing(!editing, true);
+        if (!editing)
+            return;
+        ImGui::SameLine();
+        grid_setting();
+        ImGui::TextWrapped("Drag it with the mouse. Move this window away if it is in front of it.");
+        bool reset = false;
+        if (pitmod::layout_edit::settings("damage", "Repair box", g_settings.damage_at, &reset))
+            save_layout("Damage", g_settings.damage_at);
+        if (reset)
+        {
+            g_settings.damage_at = {.alpha = pitmod::damage_draw::kBoxAlpha};
+            save_layout("Damage", g_settings.damage_at);
+        }
+    }
+
+    bool repair_box_possible();
+    pitmod::damage_draw::Switch damage_switch();     // below: what the repair box shows now
+    void toggle_repair(const char *where);
+
+    // What the elements show while they are being placed (on the screen or in the headset) and the real one is not there.
+    pitmod::TyreMenu sample_tyre_menu()
+    {
+        static const pitmod::TyreMenu base = pitmod::layout_edit::sample_menu();
+        pitmod::TyreMenu m = base;
+        m.set_available(g_menu.available_mask());
+        m.set_layout(g_settings.custom_layout, g_settings.tyre_layout);
+        m.set_double_press(g_settings.double_press);
+        return m;
+    }
+    const pitmod::FuelBar::View &sample_fuel_bar()
+    {
+        static const pitmod::FuelBar::View v = pitmod::layout_edit::sample_fuel();
+        return v;
+    }
+
     // The tyre menu and the fuel bar. While the layout is edited: both, with sample content unless the real one is on the screen.
     void draw_elements()
     {
         namespace le = pitmod::layout_edit;
-        static const pitmod::TyreMenu sample_base = le::sample_menu();
-        pitmod::TyreMenu sample_menu = sample_base;
-        sample_menu.set_available(g_menu.available_mask());
-        sample_menu.set_layout(g_settings.custom_layout, g_settings.tyre_layout);
-        sample_menu.set_double_press(g_settings.double_press);
-        static const pitmod::FuelBar::View sample_fuel = le::sample_fuel();
-        const pitmod::layout::Rect menu = pitmod::tyre_menu_draw::draw(g_editing && !g_menu.open() ? sample_menu : g_menu, g_settings.menu_at,
+        const bool edit_all = g_editing && !g_edit_damage_only;
+        const pitmod::TyreMenu sample_menu = sample_tyre_menu();
+        const pitmod::layout::Rect menu = pitmod::tyre_menu_draw::draw(edit_all && !g_menu.open() ? sample_menu : g_menu, g_settings.menu_at,
             static_cast<float>(g_settings.menu_bottom_px), tyre_result(), fuel_note(), tyres_now());
         pitmod::layout::Rect bar;
-        if (g_settings.fuel_bar || g_editing)
-            bar = pitmod::fuel_bar_draw::draw(g_editing && !g_fuel_bar.view().visible ? sample_fuel : g_fuel_bar.view(), g_settings.fuel_bar_at,
+        if (g_settings.fuel_bar || edit_all)
+            bar = pitmod::fuel_bar_draw::draw(edit_all && !g_fuel_bar.view().visible ? sample_fuel_bar() : g_fuel_bar.view(), g_settings.fuel_bar_at,
                 static_cast<float>(g_settings.fuel_bar_bottom_px));
+        pitmod::damage_draw::Switch damage = damage_switch();
+        if (g_editing && !damage.visible)
+            damage = {.visible = true, .on = g_settings.repair.on, .damaged = true};
+        if (g_editing)
+            damage.level = 1.0f;
+        const pitmod::layout::Rect damage_rect = pitmod::damage_draw::box(damage, g_settings.damage_at, static_cast<double>(GetTickCount64() % 3600000) / 1000.0);
         if (!g_editing)
             return;
+        const pitmod::layout::Rect shown[3] = {damage_rect, edit_all ? bar : pitmod::layout::Rect{}, edit_all ? menu : pitmod::layout::Rect{}};
+        le::draw_grid(g_settings.grid, shown, 3);
         bool dropped = false;
-        le::handle("##ams2pitmod_edit_fuelbar", "Fuel bar", g_settings.fuel_bar_at, bar, &dropped);
+        le::handle("##ams2pitmod_edit_damage", "Repair box", g_settings.damage_at, damage_rect, g_settings.grid, &dropped);
+        if (dropped)
+            save_layout("Damage", g_settings.damage_at);
+        if (!edit_all)
+            return;
+        le::handle("##ams2pitmod_edit_fuelbar", "Fuel bar", g_settings.fuel_bar_at, bar, g_settings.grid, &dropped);
         if (dropped)
             save_layout("FuelBar", g_settings.fuel_bar_at);
-        le::handle("##ams2pitmod_edit_menu", "Tyre menu", g_settings.menu_at, menu, &dropped);
+        le::handle("##ams2pitmod_edit_menu", "Tyre menu", g_settings.menu_at, menu, g_settings.grid, &dropped);
         if (dropped)
             save_layout("Menu", g_settings.menu_at);
     }
+
+    bool g_repair_box = false;    // the repair box is on the screen and has its button (repair::box_shown); with Always it may have faded out
+    pitmod::repair::BoxFade g_repair_fade;
 
     bool menu_eligible(const ams2::SharedMemory &sm) { return sm.mGameState == ams2::GAME_INGAME_PLAYING && g_guard.active(); }
 
@@ -1670,6 +1860,13 @@ namespace
         for (size_t a = pitmod::kConfirmAction; a < pitmod::kActions; ++a)
             for (uint32_t n = 0; n < std::min<uint32_t>(actions[a], 8); ++n)
             {
+                if (a == pitmod::kDamageAction)              // only while its box is shown; else the press is the game's alone
+                {
+                    static pitmod::repair::Toggle button;
+                    if (g_repair_box && repair_box_possible() && menu_eligible(sm) && button.press(now))
+                        toggle_repair("by its button");
+                    continue;
+                }
                 PITMOD_DLOG("Wheel press: %s%s", pitmod::kActionNames[a], forward ? " -> tyre menu" : "");
                 if (!forward)
                     continue;
@@ -1694,7 +1891,9 @@ namespace
 #endif
         const ULONGLONG now = GetTickCount64();
         const bool buttons = g_settings.hide_wheel_buttons && g_settings.wheel_input;
-        const bool option = (g_settings.dpad_filter || buttons) && g_settings.tyre_menu;
+        const auto &damage_binds = g_binds.slot[pitmod::kDamageAction];
+        const bool damage_button = buttons && (damage_binds[0].button != 0 || damage_binds[1].button != 0);   // also with the tyre menu off
+        const bool option = ((g_settings.dpad_filter || buttons) && g_settings.tyre_menu) || damage_button;
         const bool want = option && g_guard.active() && pitmod::build_guard::allows(pitmod::build_guard::Feature::input_hooks);
         if (want && stable && !dh::installed() && !failed)
         {
@@ -1708,9 +1907,19 @@ namespace
                 pitmod::log::line("D-pad filter: %d DirectInput function table(s), XInput %s", dh::stats().tables, dh::stats().xinput ? "yes" : "no");
         }
         const bool remove = !want && dh::installed() && (stable || g_guard.multiplayer_latched() || !option);
-        const bool on = want && dh::installed() && sm != nullptr && g_menu.consuming() && menu_eligible(*sm);
+        const bool ready = want && dh::installed() && sm != nullptr && menu_eligible(*sm);
+        const bool on = ready && g_settings.tyre_menu && g_menu.consuming();
+        const bool damage_on = ready && damage_button && g_repair_box && repair_box_possible();
         dh::set_buttons(buttons ? g_wheel.masks : std::vector<dh::WheelMask>{});
-        dh::set_filtering(on && g_settings.dpad_filter, now, on && buttons);
+        dh::set_filtering(on && g_settings.dpad_filter, now, on && buttons, damage_on);
+#if PITMOD_DEV
+        static bool damage_was_on = false;
+        if (damage_on != damage_was_on)
+        {
+            damage_was_on = damage_on;
+            pitmod::log::line("Repairs button: %s", damage_on ? "ours, hidden from the game" : "the game's again");
+        }
+#endif
         if (on != was_on)
         {
             was_on = on;
@@ -1731,6 +1940,61 @@ namespace
         }
     }
 
+    // On the way into the pits (v1.1.6, v1.1.7): from the turn onto the pit road, long before the line where mPitMode changes, until the car
+    // stops in its box or is out of the pit lane. Only reads. Where the game's path of the car can't be read, the pit lane between its two
+    // lines is all there is.
+    // Where the game keeps the car on the main track's path until the line (Fontana), its place on the track map tells (v1.1.8).
+    pitmod::pit_signals::PitRoad g_pit_road;
+    pitmod::pit_signals::RoadMap g_road_map;
+    pitmod::pit_signals::RoadMap::Near g_near_road;
+    bool on_pit_road(const ams2::SharedMemory &sm)
+    {
+        static bool map_read = false;
+        if (!g_guard.active() || sm.mGameState == ams2::GAME_INGAME_RESTARTING)
+        {
+            g_pit_road.reset();
+            g_road_map.set({});
+            g_near_road = {};
+            map_read = false;
+        }
+        else if (sm.mGameState == ams2::GAME_INGAME_PLAYING)
+        {
+            const pitmod::pit_signals::Values v = pitmod::pit_signals::live();
+            if (v.ok && !map_read)
+            {
+                map_read = true;
+                const pitmod::pit_signals::Road r = pitmod::pit_signals::live_road();
+                g_pit_road.set_line(r.ok ? r.steps : -1);
+                pitmod::log::line("Pit road: the pit line is at segment %d (%s)", r.ok ? r.steps : -1, r.ok ? "track map" : "not in the track map: learned at the first pit entry");
+                const pitmod::pit_signals::Map map = pitmod::pit_signals::live_map();
+                g_road_map.set(map);
+                if (const char *fault = pitmod::pit_signals::map_fault(map))
+                    pitmod::log::line("Pit road: this track's map looks wrong (%s): not used in this session, the game's path and the pit line still open the box", fault);
+                else
+                    pitmod::log::line("Pit road: on the track map it is apart from the track from %.0f m before the line (0: not usable, only the game's path counts)", g_road_map.length());
+            }
+            const auto *p = viewed(sm);
+            if (p != nullptr && g_road_map.wrong_at_entry(GetTickCount64(), sm.mPitMode, p->mWorldPosition[0], p->mWorldPosition[2]))
+                pitmod::log::line("Pit road: this track's map looks wrong (the car crossed the pit line over %.0f m from where the map has it): not used any more in this session, the game's path and the pit line still open the box",
+                    pitmod::pit_signals::RoadMap::kLineOffM);
+            const pitmod::pit_signals::RoadMap::Near before = g_near_road;
+            g_near_road = p != nullptr ? g_road_map.look(p->mWorldPosition[0], p->mWorldPosition[2]) : pitmod::pit_signals::RoadMap::Near{};
+#if PITMOD_DEV
+            static int changes = 0;                         // for test PL4; a car on the edge must not fill the log
+            if (g_settings.pit_signals && g_near_road.on != before.on && p != nullptr && ++changes <= 500)
+            {
+                const auto &n = g_near_road.on ? g_near_road : before;
+                pitmod::log::line("Pit signals: map: the car is %s the pit road, %.0f m before the line (%.1f m from the road's middle, %.1f m from the track's), lap distance %.0f m, %.0f km/h, pit mode %u",
+                    g_near_road.on ? "ON" : "off", n.to_line, n.road, n.track, p->mCurrentLapDistance, sm.mSpeed * 3.6f, sm.mPitMode);
+            }
+#else
+            (void)before;
+#endif
+            return g_pit_road.update(GetTickCount64(), v, sm.mPitMode, g_near_road.on);
+        }
+        return false;                                       // paused: the box is away, the road is kept
+    }
+
     void update_menu(const ams2::SharedMemory &sm)
     {
         pitmod::TyreMenu::Inputs in;
@@ -1744,7 +2008,25 @@ namespace
             g_no_tyre_due = false;
         log_menu_events(g_menu.update(in, GetTickCount64()), &sm);
         update_no_tyre(sm);
+        update_fuel_request(sm);
         update_after_stop(sm, in);
+        in.guard_active = g_guard.active();                  // on the way into the pits the box also comes with the tyre menu off
+        const bool was_open = g_repair_box, road = on_pit_road(sm);
+        // v1.1.10: due, but only on the screen (and the button only ours) while the car has damage the box can switch.
+        static bool was_due = false;
+        const bool due = pitmod::repair::box_open(in, g_menu.open(), road), damaged = pitmod::repair::damaged(sm.mAeroDamage, sm.mSuspensionDamage);
+        const bool just_due = due && !was_due, always = g_settings.repair_box_always;
+        was_due = due;
+        g_repair_box = pitmod::repair::box_shown(always, in, sm.mPitMode == ams2::PIT_MODE_IN_GARAGE, g_menu.open(), road, damaged);
+        g_repair_fade.update(GetTickCount64(), always && g_repair_box, due && damaged, damaged);
+        if (just_due && !damaged && !always)
+            pitmod::log::line("Repair box: not shown (no damage)");
+        if (g_repair_box != was_open)
+        {
+            const char *why = !was_open && always ? "OPEN (always on screen)" : !was_open && !just_due ? "OPEN (the car is damaged now)" : !was_open ? (g_pit_road.early_by_map() && road ? "OPEN (pit road, map)" : g_pit_road.early() && road ? "OPEN (pit road)" : g_menu.open() ? "OPEN (tyre menu)" : "OPEN (pit line fallback)")
+                : due ? "CLOSE (no damage any more)" : !in.playing ? "CLOSE (paused)" : in.in_box ? "CLOSE (in the box)" : "CLOSE";
+            pitmod::log::line("Repair box: %s, repairs %s", why, g_settings.repair.on ? "ON" : "OFF");
+        }
     }
 
     pitmod::FuelModel::Sample fuel_sample(const ams2::SharedMemory &sm)
@@ -1782,12 +2064,13 @@ namespace
     }
 
     // Race minute of the next rain, 0 = none. The forecast knows best; the typed minute is for when it can't be read.
-    void set_cooldown_laps()
+    void apply_fuel_settings()     // CooldownLaps and FuelMargin, to the one model that the fuel bar and the litres come from
     {
         float &laps = g_settings.cooldown_laps;
         laps = laps >= 0.0f && laps <= 3.0f ? std::round(laps * 10.0f) / 10.0f : 1.0f;
         pitmod::FuelModel::Settings m = g_fuel.settings();
         m.cooldown_laps = laps;
+        m.safety_margin = g_settings.fuel_margin;
         g_fuel.set_settings(m);
     }
 
@@ -1866,12 +2149,22 @@ namespace
         const pitmod::FuelModel::Sample s = fuel_sample(sm);
         g_fuel.update(s);
         update_rain(s);
+        // v1.1.21: where the fuel stops by itself: what the crew was told, only if those are the litres the mod asked for. Else the game's
+        // own amount goes in, and the bar shows what the driver should wait for.
+        const float told = s.pit_mode == ams2::PIT_MODE_IN_PIT && pitmod::crew_log::installed() ? pitmod::crew_log::stop_facts().fuel_told : -1.0f;
+        const bool ours = g_settings.set_fuel && g_tyre.fuel_status == pitmod::game_tyre::Status::ok && std::fabs(told - static_cast<float>(g_tyre.fuel_target)) < 0.6f;
+        g_fuel_bar.set_crew_litres(ours ? told : -1.0f);
         const auto e = g_fuel_bar.update(g_fuel, s, rain_minute(), g_settings.aim_for_rain || (g_menu.fuel_picked() && g_menu.fuel_choice() == pitmod::FuelChoice::rain),
             g_settings.rain_forecast && g_rain.state() == pitmod::RainForecast::State::raining);
         if (e.type == pitmod::FuelBar::Event::Type::stopped)
             log_fuel("in the box", s);
         else if (e.type == pitmod::FuelBar::Event::Type::left)
+        {
             log_fuel("left the box", s);
+            const auto &v = g_fuel_bar.view();
+            if (v.finish_box_to >= 0.0f)
+                pitmod::log::line("Fuel bar: flag at %.1f L, margin to %.1f L, box to %.1f L, arrived with %.1f L, left with %.1f L", v.flag_at, v.finish_box_from, v.finish_box_to, v.arrived, v.fuel);
+        }
 #if PITMOD_DEV
         else if (s.laps != g_fuel_lap && s.race_state == ams2::RACESTATE_RACING)
             log_fuel("lap done", s);
@@ -2305,12 +2598,176 @@ namespace
     }
 #endif
 
+    const char *repair_not_here()
+    {
+        namespace cl = pitmod::crew_log;
+        return pitmod::repair::not_here(pitmod::build_guard::mode() == pitmod::build_guard::Mode::full, g_guard.active() && cl::installed(), cl::game_mode());
+    }
+
+    // The car's damage as last read, for the Damage tab; at = 0: not in the car.
+    struct LiveDamage
+    {
+        ULONGLONG at = 0;
+        bool playing = false;               // not in a menu or paused: the repair box may show
+        float aero = 0, engine = 0, suspension[4] = {}, brake[4] = {};
+    } g_live_damage;
+
+    // v1.1.0: gives the crew listener the driver's repair limits, only while they may be used here, and says after a stop what became of them.
+    void update_repair(const ams2::SharedMemory *sm)
+    {
+        namespace cl = pitmod::crew_log;
+        const char *why = repair_not_here();
+        cl::set_repair_control(GetTickCount64(), g_settings.repair, sm != nullptr && *why == '\0');
+        g_live_damage.at = 0;
+        if (sm != nullptr && g_guard.active())
+        {
+            g_live_damage.at = GetTickCount64();
+            g_live_damage.playing = sm->mGameState == ams2::GAME_INGAME_PLAYING;
+            g_live_damage.aero = sm->mAeroDamage;
+            g_live_damage.engine = sm->mEngineDamage;
+            for (int i = 0; i < 4; ++i)
+            {
+                g_live_damage.suspension[i] = sm->mSuspensionDamage[i];
+                g_live_damage.brake[i] = sm->mBrakeDamage[i];
+            }
+        }
+        static const char *was_why = nullptr;
+        if (!g_settings.repair.changes_answers() || !g_guard.active())
+            was_why = nullptr;
+        else if (why != was_why)
+        {
+            was_why = why;
+            pitmod::log::line("Repair control: %s%s", *why == '\0' ? "works here" : "does not work here: ", why);
+        }
+        static bool was_in_box = false;
+        const bool in_box = sm != nullptr && sm->mPitMode == ams2::PIT_MODE_IN_PIT;
+        pitmod::repair::Stop stop;
+        static pitmod::repair::Stop left_alone;             // ON without limits: the crew is not asked anything, so what was damaged comes from here
+        if (in_box && !was_in_box)
+        {
+            left_alone = {};
+            if (g_settings.repair.on && !g_settings.repair.custom && g_guard.active())
+            {
+                left_alone.aero = sm->mAeroDamage;
+                left_alone.aero_asked = sm->mAeroDamage > 0;
+                for (int i = 0; i < 4; ++i)
+                {
+                    left_alone.suspension[i] = sm->mSuspensionDamage[i];
+                    left_alone.wheels_asked |= sm->mSuspensionDamage[i] > 0 ? 1u << i : 0u;
+                }
+            }
+        }
+        const bool over = was_in_box && !in_box;
+        if (over && !cl::take_repair_stop(&stop))
+            stop = left_alone;
+        if (over && stop.any() && sm != nullptr && g_guard.active() && sm->mGameState == ams2::GAME_INGAME_PLAYING)
+        {
+            const float now[4] = {sm->mSuspensionDamage[0], sm->mSuspensionDamage[1], sm->mSuspensionDamage[2], sm->mSuspensionDamage[3]};
+            pitmod::log::line("%s", pitmod::repair::result(stop, sm->mAeroDamage, now).c_str());
+        }
+        was_in_box = in_box;
+    }
+
+    // Repairs ON / OFF (the repair box and its button), also in the Damage tab; saved, so it stays as the driver left it.
+    std::string repair_text();
+    void toggle_repair(const char *where)
+    {
+        g_settings.repair.on = !g_settings.repair.on;
+        g_repair_fade.wake(GetTickCount64());
+        reshade::set_config_value(nullptr, kSection, "Repairs", g_settings.repair.on ? 1 : 0);
+        pitmod::log::line("Repair control %s: %s", where, repair_text().c_str());
+    }
+
+    bool repair_box_possible()
+    {
+        namespace bg = pitmod::build_guard;
+        return bg::mode() == bg::Mode::full && bg::allows(bg::Feature::crew);
+    }
+
+    // Shown with the tyre menu and on the way into the pits, only on a damaged car (v1.1.10); or always while driving (v1.1.18): repair::box_shown.
+    // The headset shows the same.
+    pitmod::damage_draw::Switch damage_switch()
+    {
+        pitmod::damage_draw::Switch out;
+        if (!g_repair_box || g_live_damage.at == 0 || !g_live_damage.playing || GetTickCount64() >= g_live_damage.at + 1000 || !repair_box_possible())
+            return out;
+        const float level = g_settings.repair_box_always ? g_repair_fade.level(GetTickCount64(), pitmod::repair::show_ms(g_settings.repair_box_show)) : 1.0f;
+        if (level <= 0.0f)
+            return out;                                     // faded out; its button still works
+        const pitmod::repair::BoxView v = pitmod::repair::box_view(g_settings.repair, g_live_damage.aero, g_live_damage.suspension);
+        out = {.visible = true, .on = v.on, .damaged = v.damaged, .alert = v.alert, .level = level};
+        // The crew can't be told: never promise that damage stays.
+        if (g_settings.repair.changes_answers() && *repair_not_here() != '\0')
+            out.works = out.alert = false;
+        return out;
+    }
+
+    // The part of the Damage tab with a setting of its own; nullptr = the game decides (engine, brakes).
+    pitmod::repair::Part *repair_part(int part)
+    {
+        namespace dd = pitmod::damage_draw;
+        return part == dd::kAero ? &g_settings.repair.aero : part >= dd::kSuspension && part < dd::kSuspension + 4 ? &g_settings.repair.suspension[part - dd::kSuspension] : nullptr;
+    }
+    // ReShade.ini: Repairs = 0 / 1, CustomDamageLimits = 0 / 1 (v1.1.0 had RepairControl, with another meaning: not read), and per part RepairAero = 0 auto / 1 always / 2 never with RepairAeroLimit in %.
+    constexpr const char *kRepairKeys[5] = {"RepairAero", "RepairSuspensionFL", "RepairSuspensionFR", "RepairSuspensionRL", "RepairSuspensionRR"};
+    static_assert(pitmod::damage_draw::kAero == 0 && pitmod::damage_draw::kSuspension == 1);
+
+    void save_repair(int part)
+    {
+        const pitmod::repair::Part *p = repair_part(part);
+        if (p == nullptr)
+            return;
+        reshade::set_config_value(nullptr, kSection, kRepairKeys[part], static_cast<int>(p->mode));
+        reshade::set_config_value(nullptr, kSection, (std::string(kRepairKeys[part]) + "Limit").c_str(), static_cast<int>(p->limit * 100.0f + 0.5f));
+    }
+
+    void load_repair()
+    {
+        int on = 0, custom = 0;
+        reshade::get_config_value(nullptr, kSection, "Repairs", on);
+        reshade::get_config_value(nullptr, kSection, "CustomDamageLimits", custom);
+        g_settings.repair.on = on == 1;
+        g_settings.repair.custom = custom == 1;
+        int always = 0;                                     // anything unknown: Dynamic
+        reshade::get_config_value(nullptr, kSection, "RepairBoxAlways", always);
+        g_settings.repair_box_always = always == 1;
+        float show = 0;
+        reshade::get_config_value(nullptr, kSection, "RepairBoxShowFor", show);
+        g_settings.repair_box_show = pitmod::repair::show_step(show);
+        for (int i = 0; i < 5; ++i)
+        {
+            pitmod::repair::Part *p = repair_part(i);
+            int mode = static_cast<int>(p->mode), limit = static_cast<int>(p->limit * 100.0f + 0.5f);
+            reshade::get_config_value(nullptr, kSection, kRepairKeys[i], mode);
+            reshade::get_config_value(nullptr, kSection, (std::string(kRepairKeys[i]) + "Limit").c_str(), limit);
+            *p = {pitmod::repair::mode_from(mode), static_cast<float>(std::clamp(limit, 0, 100)) / 100.0f};
+        }
+    }
+
+    std::string repair_text()
+    {
+        std::string out = g_settings.repair.on ? "repairs ON" : "repairs OFF";
+        if (!g_settings.repair.custom)
+            return out + (g_settings.repair.on ? " (the crew repairs as the game wants)" : " (aero and suspension damage stays)");
+        out += ", custom limits:";
+        for (int i = 0; i < 5; ++i)
+        {
+            const pitmod::repair::Part *p = repair_part(i);
+            char t[64];
+            std::snprintf(t, sizeof(t), p->mode == pitmod::repair::Mode::automatic ? "%s %s from %.0f%%" : p->mode == pitmod::repair::Mode::always ? "%s %s always" : "%s %s never",
+                i == 0 ? "" : ",", pitmod::damage_draw::name(i), p->limit * 100.0);
+            out += t;
+        }
+        return out;
+    }
+
     // Step 10: listens to the pit crew, only in a guarded single-player session and only if the driver turned it or the pit button on.
     void update_crew_log(const ams2::SharedMemory *sm, bool stable)
     {
         namespace cl = pitmod::crew_log;
         static bool failed = false;
-        const bool want = (g_settings.crew_log || g_settings.leave_early || g_settings.all_crews) && g_guard.active() &&
+        const bool repair_on = g_settings.repair.changes_answers();
+        const bool want = (g_settings.crew_log || g_settings.leave_early || g_settings.all_crews || repair_on) && g_guard.active() &&
             pitmod::build_guard::allows(pitmod::build_guard::Feature::crew);
         if (want && stable && !cl::installed() && !failed)
         {
@@ -2320,7 +2777,7 @@ namespace
             if (!failed)
                 pitmod::log::line("Pit button: %s", !cl::button_known() ? "not possible with this game version" : g_settings.leave_early ? g_settings.leave_early_race ? "on (practice and single-player races)" : "on (practice only)" : "off, nothing is changed");
         }
-        else if (!want && cl::installed() && (stable || g_guard.multiplayer_latched() || (!g_settings.crew_log && !g_settings.leave_early && !g_settings.all_crews)))
+        else if (!want && cl::installed() && (stable || g_guard.multiplayer_latched() || (!g_settings.crew_log && !g_settings.leave_early && !g_settings.all_crews && !repair_on)))
         {
             cl::update(GetTickCount64(), false);
             cl::uninstall();
@@ -2361,6 +2818,7 @@ namespace
 #endif
         if (sm != nullptr)
             cl::update(GetTickCount64(), sm->mPitMode == ams2::PIT_MODE_IN_PIT);
+        update_repair(sm);
     }
 
 #if PITMOD_DEV
@@ -2403,6 +2861,66 @@ namespace
             sent = v;
             pitmod::crew_log::set_damage(v, true);
         }
+    }
+
+    // The whole track map next to the recordings, one file per track (v1.1.8): with it a recording can be driven again offline
+    // (test_pit_signals --replay).
+    void write_track_map(const ams2::SharedMemory &sm)
+    {
+        const pitmod::pit_signals::Map map = pitmod::pit_signals::live_map();
+        if (!map.ok)
+            return;
+        std::wstring name;
+        for (const char *c = sm.mTrackVariation; c < sm.mTrackVariation + sizeof(sm.mTrackVariation) && *c != 0; ++c)
+            name += (*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ? static_cast<wchar_t>(*c) : L'_';
+        const std::wstring folder = pitmod::log::module_dir() + L"\\EasyPit_recordings";
+        CreateDirectoryW(folder.c_str(), nullptr);
+        const std::string text = pitmod::pit_signals::csv(map);
+        const HANDLE f = CreateFileW((folder + L"\\map_" + name + L".csv").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD written = 0;
+        const bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) && written == text.size();
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+        pitmod::log::line("Pit signals: track map %s, %d nodes", ok ? "written next to the recordings" : "NOT written", static_cast<int>(map.nodes.size()));
+    }
+
+    // v1.1.5, test PL1: when the game knows the car is on the way into the pits (pit_signals.h). Only reads, 10 times a second.
+    void update_pit_signals(const ams2::SharedMemory *sm, bool fresh, bool stable)
+    {
+        static pitmod::pit_signals::SignalLog signals;
+        static bool was_on = false;
+        if (!g_settings.pit_signals || (!g_guard.active() && stable))
+        {
+            if (was_on)
+                signals.reset();
+            was_on = false;
+            return;
+        }
+        if (!fresh || !stable || sm == nullptr || !signals.due(GetTickCount64(), sm->mPitMode))
+            return;
+        const pitmod::pit_signals::Values v = pitmod::pit_signals::live();
+        if (!v.ok)
+            return;
+        if (!was_on)
+            pitmod::log::line("%s", pitmod::pit_signals::text(pitmod::pit_signals::live_road()).c_str());
+        if (!was_on)
+            pitmod::log::line("Pit signals: paths in the track map, nodes and ends: %s", pitmod::pit_signals::live_paths().c_str());
+        if (!was_on)
+            write_track_map(*sm);
+        was_on = true;
+        pitmod::pit_signals::Moment m;
+        m.ms = GetTickCount64();
+        m.pit_mode = sm->mPitMode;
+        m.pit_schedule = sm->mPitSchedule;
+        m.speed = sm->mSpeed;
+        if (const auto *p = viewed(*sm))
+        {
+            m.lap_distance = p->mCurrentLapDistance;
+            m.x = p->mWorldPosition[0];
+            m.z = p->mWorldPosition[2];
+        }
+        for (const std::string &line : signals.update(m, v))
+            pitmod::log::line("%s", line.c_str());
     }
 
     // Pictures of a pit stop for checking a test. Only looks.
@@ -2488,7 +3006,8 @@ namespace
     {
         namespace gt = pitmod::game_tyre;
         const ULONGLONG now = GetTickCount64();
-        const bool want = g_settings.set_tyre && g_settings.tyre_menu && g_guard.active() && pitmod::build_guard::allows(pitmod::build_guard::Feature::tyre_set);
+        const bool option = (g_settings.set_tyre && g_settings.tyre_menu) || g_settings.set_fuel;   // v1.1.15: the fuel also without our menu
+        const bool want = option && g_guard.active() && pitmod::build_guard::allows(pitmod::build_guard::Feature::tyre_set);
         if (want && stable && !gt::installed() && !g_tyre_install_failed)
         {
             const char *why = "";
@@ -2501,10 +3020,10 @@ namespace
             else
             {
                 g_tyre_install_failed = true;   // until the game is started again
-                pitmod::log::line("Set tyre: NOT connected: %s. The menu stays a preview.", why);
+                pitmod::log::line("Set tyre: NOT connected: %s. The menu stays a preview, and no fuel is set.", why);
             }
         }
-        else if (!want && gt::installed() && (stable || g_guard.multiplayer_latched() || !g_settings.set_tyre || !g_settings.tyre_menu ||
+        else if (!want && gt::installed() && (stable || g_guard.multiplayer_latched() || !option ||
                  !pitmod::build_guard::allows(pitmod::build_guard::Feature::tyre_set)))
         {
             gt::uninstall();
@@ -2662,14 +3181,18 @@ namespace pitmod::monitor
     bool g_vr_load_failed = false, g_vr_shown = false;
     int g_vr_last = -1;
     ULONGLONG g_vr_last_ms = 0;
+    ULONGLONG g_vr_page_ms = 0;         // the last time the VR tab was drawn: while it is open, all three boxes are in the headset
+    constexpr ULONGLONG kVrPageMs = 500;
 
     void vr_log(int r);
 
     void vr_panel_tick(ULONGLONG now)
     {
-        // Only while there is something to show (the tyre menu or the bar in the box, plus 1 s for sliding out). The rest of the
-        // time SteamVR is not called at all.
-        if (g_menu.open() || (g_settings.fuel_bar && g_fuel_bar.view().visible))
+        // Only while there is something to show (the tyre menu, the repair box or the bar in the box, plus 1 s for sliding out) or the
+        // VR tab is open. The rest of the time SteamVR is not called at all.
+        const bool placing = g_vr_page_ms != 0 && now - g_vr_page_ms < kVrPageMs;
+        const pitmod::damage_draw::Switch damage = damage_switch();
+        if (placing || g_menu.open() || damage.visible || (g_settings.fuel_bar && g_fuel_bar.view().visible))
             g_vr_needed_ms = now;
         if (!g_settings.vr_panel || now - g_vr_needed_ms > 1000)
         {
@@ -2706,15 +3229,31 @@ namespace pitmod::monitor
         pitmod::vr_panel::Frame f;
         f.bar = g_settings.fuel_bar ? &g_fuel_bar.view() : nullptr;
         f.menu = &g_menu;
+        f.damage = damage;
+        pitmod::TyreMenu sample;
+        if (placing)                         // the VR tab: what is not there now is shown with sample content
+        {
+            if (!g_fuel_bar.view().visible)
+                f.bar = &sample_fuel_bar();
+            if (!g_menu.open())
+            {
+                sample = sample_tyre_menu();
+                f.menu = &sample;
+            }
+            if (!damage.visible)
+                f.damage = {.visible = true, .on = g_settings.repair.on, .damaged = true};
+            f.damage.level = 1.0f;
+            f.marked = g_settings.vr.selected;
+        }
         f.result = tyre_result();
         f.ok_note = fuel_note();
         f.tyres_now = tyres_now();
         f.alpha_bar = g_settings.fuel_bar_at.alpha;
         f.alpha_menu = g_settings.menu_at.alpha;
         f.dt = static_cast<float>(dt) / 1000.0f;
-        f.menu_x_m = static_cast<float>(g_settings.vr_menu_x_cm) / 100.0f;
-        f.menu_y_m = static_cast<float>(g_settings.vr_menu_y_cm) / 100.0f;
-        f.menu_z_m = static_cast<float>(g_settings.vr_menu_z_cm) / 100.0f;
+        f.alpha_damage = g_settings.damage_at.alpha;
+        f.time = static_cast<double>(now % 3600000) / 1000.0;
+        f.places = g_settings.vr.layout;
         const int r = g_vr_frame(&f);
         g_vr_pending = r == pitmod::vr_panel::shown;
         vr_log(r);
@@ -2836,7 +3375,6 @@ void pitmod::monitor::init()
     // The player's options (release and dev).
     migrate_old_section();
     reshade::get_config_value(nullptr, kSection, "TyreMenu", g_settings.tyre_menu);
-    reshade::get_config_value(nullptr, kSection, "SetTyre", g_settings.set_tyre);
     reshade::get_config_value(nullptr, kSection, "SetFuel", g_settings.set_fuel);
     reshade::get_config_value(nullptr, kSection, "FuelBar", g_settings.fuel_bar);
     reshade::get_config_value(nullptr, kSection, "FuelBarBottomPx", g_settings.fuel_bar_bottom_px);
@@ -2844,9 +3382,9 @@ void pitmod::monitor::init()
     reshade::get_config_value(nullptr, kSection, "RainForecast", g_settings.rain_forecast);
     reshade::get_config_value(nullptr, kSection, "AimForRain", g_settings.aim_for_rain);
     reshade::get_config_value(nullptr, kSection, "CooldownLaps", g_settings.cooldown_laps);
+    reshade::get_config_value(nullptr, kSection, "FuelMargin", g_settings.fuel_margin);
     reshade::get_config_value(nullptr, kSection, "PitButton", g_settings.pit_button);
-    reshade::get_config_value(nullptr, kSection, "WaitForCrew", g_settings.wait_for_crew);
-    reshade::get_config_value(nullptr, kSection, "CrewFinish", g_settings.crew_finish);
+    load_repair();
     reshade::get_config_value(nullptr, kSection, "WheelInput", g_settings.wheel_input);
     reshade::get_config_value(nullptr, kSection, "HideWheelButtons", g_settings.hide_wheel_buttons);
     reshade::get_config_value(nullptr, kSection, "TyreMenuBottomPx", g_settings.menu_bottom_px);
@@ -2859,14 +3397,12 @@ void pitmod::monitor::init()
     }
     load_tyre_layout();
     reshade::get_config_value(nullptr, kSection, "VRPanel", g_settings.vr_panel);
-    reshade::get_config_value(nullptr, kSection, "VRMenuXCm", g_settings.vr_menu_x_cm);
-    reshade::get_config_value(nullptr, kSection, "VRMenuYCm", g_settings.vr_menu_y_cm);
-    reshade::get_config_value(nullptr, kSection, "VRMenuZCm", g_settings.vr_menu_z_cm);
-    g_settings.vr_menu_x_cm = std::clamp(g_settings.vr_menu_x_cm, -100, 100);
-    g_settings.vr_menu_y_cm = std::clamp(g_settings.vr_menu_y_cm, -100, 50);
-    g_settings.vr_menu_z_cm = std::clamp(g_settings.vr_menu_z_cm, 30, 200);
+    load_vr();
 #if PITMOD_DEV
     // Testing options: only the dev build has them.
+    reshade::get_config_value(nullptr, kSection, "SetTyre", g_settings.set_tyre);
+    reshade::get_config_value(nullptr, kSection, "WaitForCrew", g_settings.wait_for_crew);
+    reshade::get_config_value(nullptr, kSection, "CrewFinish", g_settings.crew_finish);
     reshade::get_config_value(nullptr, kSection, "ShowDebugPanel", g_settings.show_panel);
     reshade::get_config_value(nullptr, kSection, "Recorder", g_settings.record);
     reshade::get_config_value(nullptr, kSection, "ShowDPadPanel", g_settings.show_dpad_panel);
@@ -2887,6 +3423,7 @@ void pitmod::monitor::init()
     reshade::get_config_value(nullptr, kSection, "AllCrews", g_settings.all_crews);
     reshade::get_config_value(nullptr, kSection, "LogPresses", g_settings.log_presses);
     reshade::get_config_value(nullptr, kSection, "TestDamageLog", g_settings.damage_log);
+    reshade::get_config_value(nullptr, kSection, "TestPitSignals", g_settings.pit_signals);
     if (g_settings.dpad_debounce_ms > 500)
         g_settings.dpad_debounce_ms = 500;
 #endif
@@ -2896,18 +3433,26 @@ void pitmod::monitor::init()
     build_guard::set_force_red(g_settings.force_red);
 #endif
     load_binds();
-    set_cooldown_laps();
+    apply_fuel_settings();
     g_settings.fuel_bar_bottom_px = std::min(g_settings.fuel_bar_bottom_px, 2000u);
     load_layout("FuelBar", g_settings.fuel_bar_at);
     load_layout("Menu", g_settings.menu_at);
+    load_layout("Damage", g_settings.damage_at);
+    reshade::get_config_value(nullptr, kSection, "ScreenGrid", g_settings.grid.on);
+    reshade::get_config_value(nullptr, kSection, "ScreenGridPx", g_settings.grid.px);
+    g_settings.grid.px = std::clamp(g_settings.grid.px, layout::kMinGrid, layout::kMaxGrid);
     if (g_settings.menu_bottom_px > 1000)
         g_settings.menu_bottom_px = 1000;
     g_dpad.set_debounce_ms(g_settings.dpad_debounce_ms);
     log::line("Settings: tyre menu %s, set tyre %s, set fuel %s, fuel bar %s, rain marker %s, wheel buttons %s, hide them from the game %s, pit button 0x%X",
         g_settings.tyre_menu ? "on" : "off", g_settings.set_tyre ? "on" : "off", g_settings.set_fuel ? "on" : "off", g_settings.fuel_bar ? "on" : "off",
         g_settings.rain_forecast ? "on" : "off", g_settings.wheel_input ? "on" : "off", g_settings.hide_wheel_buttons ? "on" : "off", g_settings.pit_button);
-    log::line("Settings: pit button waits for the crew's go %s (ReShade.ini WaitForCrew)", g_settings.wait_for_crew ? "on" : "off");
-    log::line("Settings: pit button lets the crew finish the stop %s (ReShade.ini CrewFinish)", g_settings.crew_finish ? "on" : "off");
+    log::line("Settings: pit button waits for the crew's go %s", g_settings.wait_for_crew ? "on" : "off");
+    log::line("Settings: pit button lets the crew finish the stop %s", g_settings.crew_finish ? "on" : "off");
+    log::line("Settings: fuel safety margin %s (ReShade.ini FuelMargin), %.1f laps extra after the finish", g_settings.fuel_margin ? "on" : "off", g_settings.cooldown_laps);
+    log::line("Settings: %s", repair_text().c_str());
+    log::line("Settings: repair box %s, with Always show for: %s (ReShade.ini RepairBoxAlways, RepairBoxShowFor)", g_settings.repair_box_always ? "Always" : "Dynamic",
+        repair::show_text(g_settings.repair_box_show).c_str());
     log::line("Settings: own tyre layout %s: %s, %s (ReShade.ini CustomTyreLayout / TyreLayoutPreset / TyreLayoutBoxes)", g_settings.custom_layout ? "on" : "off",
         pitmod::layout_preset_key(g_settings.tyre_layout.preset), g_settings.tyre_layout.text().c_str());
     log::line("Settings: double press to confirm %s (ReShade.ini DoublePress)", g_settings.double_press ? "on" : "off");
@@ -2932,6 +3477,7 @@ void pitmod::monitor::init()
     log::line("Monitor: listening to all cars' pit crews %s (ReShade.ini AllCrews)", g_settings.all_crews ? "on" : "off");
     log::line("Monitor: log presses on wheels and gamepads %s (ReShade.ini LogPresses)", g_settings.log_presses ? "on" : "off");
     log::line("Monitor: test: log damage in pit stops %s (ReShade.ini TestDamageLog, read only)", g_settings.damage_log ? "on" : "off");
+    log::line("Monitor: test: log pit-lane signals %s (ReShade.ini TestPitSignals, read only)", g_settings.pit_signals ? "on" : "off");
     hunt::init(log::module_dir() + L"\\EasyPit_hunt");
     {
         wchar_t exe[MAX_PATH] = L"";
@@ -3029,7 +3575,10 @@ namespace pitmod::monitor
     if (fresh)
         update_menu(*sm);
     else if (status == ShmReader::Status::no_map || status == ShmReader::Status::version_mismatch)
+    {
         log_menu_events(g_menu.update(TyreMenu::Inputs{}, GetTickCount64()), nullptr);
+        g_repair_box = false;
+    }
     log_menu_events(g_menu.tick(GetTickCount64()), sm);
     g_dpad.set_consuming(g_settings.tyre_menu && g_menu.consuming());
 
@@ -3048,6 +3597,7 @@ namespace pitmod::monitor
     update_crew_log(sm, stable);
 #if PITMOD_DEV
     update_damage(sm, fresh && stable);
+    update_pit_signals(sm, fresh, stable);
     update_shots(sm);
     update_crew_list(now, stable);
     update_crews_on_track(now, stable);
@@ -3168,6 +3718,46 @@ namespace
 
 namespace
 {
+    // The first button of an action, "Press its button" and "Clear": a box of the own tyre layout, and the Damage tab (v1.1.12).
+    void button_row(int action, const char *what, ULONGLONG now)
+    {
+        const pitmod::Bind &bound = g_binds.slot[static_cast<size_t>(action)][0];
+        ImGui::Text("Button: %s", bound.button == 0 ? "none" : pitmod::button_label(bound).c_str());
+        ImGui::SameLine();
+        const bool waiting = g_picker.state() == pitmod::BindPicker::State::waiting && g_picker.is(action, 0);
+        if (!g_settings.wheel_input)
+            ImGui::TextDisabled("(turn on \"Use the wheel for our menu\" in the Controls tab)");
+        else if (ImGui::Button(waiting ? "Cancel##boxbtn" : "Press its button##boxbtn"))
+        {
+            g_picker.cancel();
+            g_wizard = -1;
+            g_binds_done.clear();
+            g_binds_warn.clear();
+            if (!waiting)
+                start_pick(action, 0, now);
+        }
+        if (bound.button != 0)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Clear##boxbtn"))
+            {
+                g_picker.cancel();
+                g_binds.slot[static_cast<size_t>(action)][0] = {};
+                save_binds("changed to");
+                g_binds_done = "Saved: " + saved_line(action, 0) + ".";
+                g_binds_warn.clear();
+            }
+        }
+        if (waiting)
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "Press the button for %s now (%d s).", what, g_picker.seconds_left(now));
+        else if (!g_picker.message().empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "%s", g_picker.message().c_str());
+        else if (!g_binds_done.empty())
+            ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.40f, 1.0f), "%s", g_binds_done.c_str());
+        if (!g_binds_warn.empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "%s", g_binds_warn.c_str());
+    }
+
     // v0.38.0/v0.39.0, work in progress: the driver's own tyre layout. Presets A to D, and "Edit boxes": drag a box (the layout becomes
     // Custom), click one to give it a tyre, a D-pad direction and its own button (the same press-to-bind as the Controls tab).
     bool g_box_edit = false;
@@ -3295,41 +3885,9 @@ namespace
                 ImGui::SetTooltip("The D-pad direction (or the wheel's Up / Down / Left / Right buttons) that also picks this box.\n"
                     "With no direction on any box: Left / Right move the light, Up picks it.");
             const int action = pitmod::kBoxAction + i;
-            const pitmod::Bind &bound = g_binds.slot[static_cast<size_t>(action)][0];
-            ImGui::Text("Button: %s", bound.button == 0 ? "none" : pitmod::button_label(bound).c_str());
-            ImGui::SameLine();
-            const bool waiting = g_picker.state() == pitmod::BindPicker::State::waiting && g_picker.is(action, 0);
-            if (!g_settings.wheel_input)
-                ImGui::TextDisabled("(turn on \"Use the wheel for our menu\" in the Controls tab)");
-            else if (ImGui::Button(waiting ? "Cancel##boxbtn" : "Press its button##boxbtn"))
-            {
-                g_picker.cancel();
-                g_wizard = -1;
-                g_binds_done.clear();
-                g_binds_warn.clear();
-                if (!waiting)
-                    start_pick(action, 0, now);
-            }
-            if (bound.button != 0)
-            {
-                ImGui::SameLine();
-                if (ImGui::Button("Clear##boxbtn"))
-                {
-                    g_picker.cancel();
-                    g_binds.slot[static_cast<size_t>(action)][0] = {};
-                    save_binds("changed to");
-                    g_binds_done = "Saved: " + saved_line(action, 0) + ".";
-                    g_binds_warn.clear();
-                }
-            }
-            if (waiting)
-                ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "Press the button for Box %d now (%d s).", i + 1, g_picker.seconds_left(now));
-            else if (!g_picker.message().empty())
-                ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "%s", g_picker.message().c_str());
-            else if (!g_binds_done.empty())
-                ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.40f, 1.0f), "%s", g_binds_done.c_str());
-            if (!g_binds_warn.empty())
-                ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "%s", g_binds_warn.c_str());
+            char box_name[16];
+            std::snprintf(box_name, sizeof(box_name), "Box %d", i + 1);
+            button_row(action, box_name, now);
         }
         ImGui::TextWrapped("Move left, Move right and Confirm (buttons or a knob) are with the other buttons, under the cross. The wet sub-menu and the fuel question stay the cross.");
         if (changed)
@@ -3361,7 +3919,7 @@ namespace
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Choose how the tyre menu looks: the cross, one row, 2 + 2, all six tyres, or your own. Off: the usual menu.\n"
-                "Tyres the car has not got are shown dimmed. The Screen tab shows the menu in the game with your choice.");
+                "Tyres the car has not got are shown dimmed. The Layout tab shows the menu in the game with your choice.");
         if (!g_settings.custom_layout)
         {
             g_box_edit = false;
@@ -3434,60 +3992,69 @@ namespace
         }
     };
 
-    // v0.43.0: what the mod does in a stop. Short labels, the rest behind (?) and in "More" (closed).
+    // v0.43.0: what the mod does in a stop. Short labels, the rest behind (?). v1.1.15: with the fuel bar's settings; the pit button's are in Testing.
     void draw_settings_page()
     {
         draw_build_status();
-        ImGui::SeparatorText("Tyre menu");
+        namespace td = pitmod::tab_draw;
+        td::section("Tyre menu", tab_icons::tyre);
         if (ImGui::Checkbox("Tyre menu when I ask for a stop", &g_settings.tyre_menu))
         {
             reshade::set_config_value(nullptr, kSection, "TyreMenu", g_settings.tyre_menu);
             pitmod::log::line("Tyre menu %s in the Add-ons tab", g_settings.tyre_menu ? "enabled" : "disabled");
         }
         help("When you ask for a pit stop, our tyre menu opens. Pick a tyre with the D-pad or your buttons (Controls tab).");
-        if (ImGui::Checkbox("Set the tyre in the game", &g_settings.set_tyre))
-        {
-            reshade::set_config_value(nullptr, kSection, "SetTyre", g_settings.set_tyre);
-            pitmod::log::line("Set tyre %s in the Add-ons tab", g_settings.set_tyre ? "enabled" : "disabled");
-        }
-        help("The tyre you pick goes into the game's pit setup (single player).");
-        if (ImGui::Checkbox("Also set the fuel to the finish", &g_settings.set_fuel))
+        td::section("Fuel", tab_icons::fuel_pump);
+        if (ImGui::Checkbox("Fuel bar in the pit box", &g_settings.fuel_bar))
+            reshade::set_config_value(nullptr, kSection, "FuelBar", g_settings.fuel_bar);
+        help("The minutes over the bar are your driving time. 0:00 is where the race clock runs out; the dashed part after it is the lap you still drive to the flag.\nLeave at the flag = you run out of fuel right at the finish line.\nThe dark orange part right after the flag is the safety margin.\nLeave at the end of the white box = you can also drive back to the pits.\nDotted line \"Min\" (the finish takes more than one tank): the least fuel for this stop, without needing an extra stop later.");
+        if (ImGui::Checkbox("Stop fuelling automatically", &g_settings.set_fuel))
         {
             reshade::set_config_value(nullptr, kSection, "SetFuel", g_settings.set_fuel);
             pitmod::log::line("Set fuel %s in the Add-ons tab", g_settings.set_fuel ? "enabled" : "disabled");
         }
-        help("In a race, with the tyre: the fuel up to \"Back to pits\" on the fuel bar (the finish, the laps you chose in the Screen tab, and a small margin).");
-        ImGui::Spacing();
-        if (ImGui::CollapsingHeader("More"))
+        help("In a race, when you ask for a stop: the crew fills up to the finish, plus the extra fuel and the safety margin below.\n"
+             "Also works with the tyre menu off or without picking a tyre. Single player only.");
+        // v1.1.14: "1 lap", "1.5 laps". In tenths, so that the slider still stops at every 0.1; the value and its ini key are as before.
+        // It moves the white box of the fuel bar as well as the litres: grey only when neither is on.
+        int tenths = static_cast<int>(std::lround(g_settings.cooldown_laps * 10.0f));
+        ImGui::BeginDisabled(!g_settings.set_fuel && !g_settings.fuel_bar);
+        if (td::extra_fuel("Extra fuel after the finish", &tenths, pitmod::laps_text(tenths).c_str()))
         {
-            ImGui::SeparatorText("Pit button");
-            if (ImGui::Checkbox("Wait for the crew's go", &g_settings.wait_for_crew))
-            {
-                reshade::set_config_value(nullptr, kSection, "WaitForCrew", g_settings.wait_for_crew);
-                pitmod::log::line("Pit button waits for the crew's go %s in the Add-ons tab", g_settings.wait_for_crew ? "enabled" : "disabled");
-            }
-            help("On: after you press the pit button the car stays on the jacks as long as the crew would keep it there, then goes.\n"
-                 "Never faster than the crew alone. Off: the crew may let the car down at once after its last tyre.");
-            if (ImGui::Checkbox("Let the crew finish the stop", &g_settings.crew_finish))
-            {
-                reshade::set_config_value(nullptr, kSection, "CrewFinish", g_settings.crew_finish);
-                pitmod::log::line("Let the crew finish the stop %s in the Add-ons tab", g_settings.crew_finish ? "enabled" : "disabled");
-            }
-            help("On: after a press the crew takes the hose off and shows the go sign itself.\n"
-                 "Off: the mod lets the car go as soon as the crew alone would (the crew on the screen may still be fuelling).");
-            ImGui::SeparatorText("Rain");
-            if (ImGui::Checkbox("Rain marker from the forecast", &g_settings.rain_forecast))
-                reshade::set_config_value(nullptr, kSection, "RainForecast", g_settings.rain_forecast);
-            help("Shows on the fuel bar when the game's forecast says rain will come.");
-            if (g_settings.rain_forecast)
-                ImGui::TextDisabled("Forecast: %s%s", rain_state_name(), g_rain.state() == pitmod::RainForecast::State::coming ? (" at minute " + std::to_string(static_cast<int>(g_rain.rain_minute() + 0.5f))).c_str() : "");
-            if (ImGui::Checkbox("Fuel bar aims for the rain", &g_settings.aim_for_rain))
-                reshade::set_config_value(nullptr, kSection, "AimForRain", g_settings.aim_for_rain);
-            help("The colours and texts of the fuel bar are for reaching the rain, not the finish.");
-            if (ImGui::SliderFloat("Rain at minute", &g_settings.rain_minute, 0.0f, 240.0f, "%.0f"))
-                reshade::set_config_value(nullptr, kSection, "RainMinute", g_settings.rain_minute);
-            help("Only if there is no forecast. 0 = off.");
+            g_settings.cooldown_laps = static_cast<float>(tenths) / 10.0f;
+            apply_fuel_settings();
+            reshade::set_config_value(nullptr, kSection, "CooldownLaps", g_settings.cooldown_laps);
         }
+        ImGui::EndDisabled();
+        help("Fuel for this many laps after the finish, to drive back to the pits: the white box on the fuel bar.\n"
+             "Checkered flag: Just enough to finish. Slow down after the flag, you might not make it back to the pits.\n"
+             "The safety margin is separate: the dark orange part right after the finish flag on the bar. It is only on the fuel to the finish,\n"
+             "not on these laps.\n"
+             "Used by the fuel bar and by \"Stop fuelling automatically\".");
+        ImGui::BeginDisabled(!g_settings.set_fuel && !g_settings.fuel_bar);
+        if (ImGui::Checkbox("Safety margin", &g_settings.fuel_margin))
+        {
+            apply_fuel_settings();
+            reshade::set_config_value(nullptr, kSection, "FuelMargin", g_settings.fuel_margin);
+            pitmod::log::line("Fuel safety margin %s in the Add-ons tab", g_settings.fuel_margin ? "enabled" : "disabled");
+        }
+        ImGui::EndDisabled();
+        help("On: a little more fuel to the finish than the calculation says: the small part right after the finish flag on the bar.\n"
+             "2% after a clean lap, 20% while the fuel use is only estimated after a full lap, 50% before the first full lap.\n"
+             "Off: exactly the finish and the extra laps, on the fuel bar and in the automatic stop (from your next pit request).\n"
+             "You can run out of fuel, most of all before your first clean lap.");
+        td::section("Rain", tab_icons::rain);
+        if (ImGui::Checkbox("Rain marker from the forecast", &g_settings.rain_forecast))
+            reshade::set_config_value(nullptr, kSection, "RainForecast", g_settings.rain_forecast);
+        help("Shows on the fuel bar when the game's forecast says rain will come.");
+        if (g_settings.rain_forecast)
+            ImGui::TextDisabled("Forecast: %s%s", rain_state_name(), g_rain.state() == pitmod::RainForecast::State::coming ? (" at minute " + std::to_string(static_cast<int>(g_rain.rain_minute() + 0.5f))).c_str() : "");
+        if (ImGui::Checkbox("Fuel bar aims for the rain", &g_settings.aim_for_rain))
+            reshade::set_config_value(nullptr, kSection, "AimForRain", g_settings.aim_for_rain);
+        help("The colours and texts of the fuel bar are for reaching the rain, not the finish.");
+        if (ImGui::SliderFloat("Rain at minute", &g_settings.rain_minute, 0.0f, 240.0f, "%.0f"))
+            reshade::set_config_value(nullptr, kSection, "RainMinute", g_settings.rain_minute);
+        help("Only if there is no forecast. 0 = off.");
 #if PITMOD_DEV
         if (ImGui::CollapsingHeader("Developer"))
         {
@@ -3518,20 +4085,218 @@ namespace
 #endif
     }
 
-    // v0.43.0: where the tyre menu and the fuel bar are, and what the fuel bar shows.
-    void draw_screen_page()
+#if PITMOD_DEV
+    // v1.1.15: how the mod does its work in a stop: always on for players.
+    void draw_pit_button_tests()
     {
-        layout_settings();
-        ImGui::SeparatorText("Fuel bar");
-        if (ImGui::Checkbox("Fuel bar in the pit box", &g_settings.fuel_bar))
-            reshade::set_config_value(nullptr, kSection, "FuelBar", g_settings.fuel_bar);
-        help("The minutes over the bar are your driving time. 0:00 is where the race clock runs out; the dashed part after it is the lap you still drive to the flag.\nLeave at the green = you reach the flag.\nLeave at the end of the white box = you can also drive back to the pits.");
-        if (ImGui::SliderFloat("Laps left at the finish", &g_settings.cooldown_laps, 0.0f, 3.0f, "%.1f"))
+        pitmod::tab_draw::section("Pit button", tab_icons::pit_button);
+        if (ImGui::Checkbox("Wait for the crew's go", &g_settings.wait_for_crew))
         {
-            set_cooldown_laps();
-            reshade::set_config_value(nullptr, kSection, "CooldownLaps", g_settings.cooldown_laps);
+            reshade::set_config_value(nullptr, kSection, "WaitForCrew", g_settings.wait_for_crew);
+            pitmod::log::line("Pit button waits for the crew's go %s in the Add-ons tab", g_settings.wait_for_crew ? "enabled" : "disabled");
         }
-        help("The white box after the flag: fuel for this many laps after the finish (to drive back to the pits).");
+        help("On: after you press the pit button the car stays on the jacks as long as the crew would keep it there, then goes.\n"
+             "Never faster than the crew alone. Off: the crew may let the car down at once after its last tyre.");
+        if (ImGui::Checkbox("Let the crew finish the stop", &g_settings.crew_finish))
+        {
+            reshade::set_config_value(nullptr, kSection, "CrewFinish", g_settings.crew_finish);
+            pitmod::log::line("Let the crew finish the stop %s in the Add-ons tab", g_settings.crew_finish ? "enabled" : "disabled");
+        }
+        help("On: after a press the crew takes the hose off and shows the go sign itself.\n"
+             "Off: the mod lets the car go as soon as the crew alone would (the crew on the screen may still be fuelling).");
+        if (ImGui::Checkbox("Set the tyre in the game", &g_settings.set_tyre))
+        {
+            reshade::set_config_value(nullptr, kSection, "SetTyre", g_settings.set_tyre);
+            pitmod::log::line("Set tyre %s in the Add-ons tab", g_settings.set_tyre ? "enabled" : "disabled");
+        }
+        help("The tyre you pick goes into the game's pit setup (single player).");
+    }
+#endif
+
+    // v1.1.18: when the repair box is on the screen, and so when its button is ours (update_dpad_filter hides it from the game all that time).
+    void repair_box_setting()
+    {
+        int always = g_settings.repair_box_always ? 1 : 0;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Repair box:");
+        ImGui::SameLine();
+        bool changed = ImGui::RadioButton("Dynamic##repairbox", &always, 0);
+        ImGui::SameLine();
+        changed = ImGui::RadioButton("Always##repairbox", &always, 1) || changed;
+        if (changed && g_settings.repair_box_always != (always == 1))
+        {
+            g_settings.repair_box_always = always == 1;
+            reshade::set_config_value(nullptr, kSection, "RepairBoxAlways", always);
+            pitmod::log::line("Repair box in the Add-ons tab: %s", always == 1 ? "Always" : "Dynamic");
+        }
+        const bool fades = g_settings.repair_box_show < pitmod::repair::kShowAlways;
+        if (g_settings.repair_box_always)
+        {
+            const std::string text = pitmod::repair::show_text(g_settings.repair_box_show);
+            if (ImGui::SliderInt("Show for", &g_settings.repair_box_show, 1, pitmod::repair::kShowAlways, text.c_str(), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+            {
+                g_repair_fade.wake(GetTickCount64());
+                reshade::set_config_value(nullptr, kSection, "RepairBoxShowFor", static_cast<float>(pitmod::repair::show_ms(g_settings.repair_box_show)) / 1000.0f);
+            }
+            help("How long the box stays before it fades out. All the way right it never does.\n"
+                 "Your button still works when the box is gone: it switches repairs and brings the box back.\n"
+                 "The box also comes back when the car gets damaged. With damage it stays up while you ask for a stop and drive into the pits.");
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        if (!g_settings.repair_box_always)
+            ImGui::TextWrapped("%s", g_settings.tyre_menu ? "Pops up when you ask for a stop or drive into the pits, if the car is damaged."
+                                                          : "Pops up when you drive into the pits, if the car is damaged.");
+        else
+            ImGui::TextWrapped("%s%s", fades ? "Fades out while you drive." : "Always on screen while you drive.", !g_settings.wheel_input ? ""
+                : g_settings.hide_wheel_buttons ? " Your button always switches repairs, so the game won't get that button." : " Your button always switches repairs, and the game gets it too.");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+    }
+
+    // v1.1.12: a tab of its own: the repair box (repairs, button, place), and the unfinished "Custom damage limits": the car from above
+    // (damage_draw.h), click a part, set below when the crew repairs it.
+    void draw_damage_page()
+    {
+        namespace rp = pitmod::repair;
+        namespace dd = pitmod::damage_draw;
+        const ULONGLONG now = GetTickCount64();
+        g_controls_seen = now;                               // the button can be set here: look at the devices, and don't cancel the wait
+        pitmod::tab_draw::work_in_progress("Work in progress");
+        help("Repairs ON / OFF is new and may not work in every case yet.");
+        bool on = g_settings.repair.on;
+        if (ImGui::Checkbox("Repairs", &on))
+            toggle_repair("in the Add-ons tab");
+        help("Repairs also need to be on in your pit setup in the game. EasyPit can skip repairs, but it can't turn them on for you.\n"
+             "OFF skips bodywork and suspension. The game still decides about the engine and brakes, and the crew may still fix the body if a part has come off.\n"
+             "Single player only.");
+        const bool idle = g_settings.repair.changes_answers() && *repair_not_here() != '\0';
+        if (idle)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("not active now: %s", repair_not_here());
+        }
+        pitmod::tab_draw::repairs_note();
+        ImGui::Spacing();
+        button_row(pitmod::kDamageAction, "Repairs", now);
+        repair_box_setting();
+        damage_layout_settings();
+        ImGui::Separator();
+        if (pitmod::tab_draw::warning_checkbox("Custom damage limits", &g_settings.repair.custom))
+        {
+            reshade::set_config_value(nullptr, kSection, "CustomDamageLimits", g_settings.repair.custom ? 1 : 0);
+            pitmod::log::line("Repair control in the Add-ons tab: %s", repair_text().c_str());
+        }
+        help("Not finished yet: only turn it on if you know what it does.\nChoose for each part from how much damage on the crew repairs it when repairs are ON.");
+        if (!g_settings.repair.custom)
+            return;
+
+        static int selected = dd::kAero;
+        const bool live = g_live_damage.at != 0 && GetTickCount64() < g_live_damage.at + 1000;
+        dd::View v;
+        v.on = g_settings.repair.on && g_settings.repair.custom;
+        v.selected = selected;
+        for (int i = 0; i < dd::kParts; ++i)
+        {
+            const int w = i >= dd::kBrake ? i - dd::kBrake : i - dd::kSuspension;
+            v.part[i].damage = !live ? -1.0f : i == dd::kAero ? g_live_damage.aero : i == dd::kEngine ? g_live_damage.engine : i >= dd::kBrake ? g_live_damage.brake[w] : g_live_damage.suspension[w];
+            if (const rp::Part *p = repair_part(i))
+                v.part[i].setting = p->mode == rp::Mode::automatic ? "Auto, from " + std::to_string(static_cast<int>(p->limit * 100.0f + 0.5f)) + "%" : p->mode == rp::Mode::always ? "Always repair" : "Never repair";
+        }
+        if (const int pick = dd::draw(v); pick >= 0)
+            selected = pick;
+
+        ImGui::SeparatorText(dd::name(selected));
+        rp::Part *p = repair_part(selected);
+        if (p == nullptr)
+        {
+            ImGui::TextDisabled("The game decides (not controllable yet).");
+            return;
+        }
+        int mode = static_cast<int>(p->mode);
+        bool changed = ImGui::RadioButton("Auto", &mode, 0);
+        ImGui::SameLine();
+        changed = ImGui::RadioButton("Always repair", &mode, 1) || changed;
+        ImGui::SameLine();
+        changed = ImGui::RadioButton("Never repair", &mode, 2) || changed;
+        p->mode = rp::mode_from(mode);
+        if (p->mode == rp::Mode::automatic)
+        {
+            int percent = static_cast<int>(p->limit * 100.0f + 0.5f);
+            if (ImGui::SliderInt("Repair from", &percent, 0, 100, "%d%% damage", ImGuiSliderFlags_AlwaysClamp))
+            {
+                p->limit = static_cast<float>(percent) / 100.0f;
+                changed = true;
+            }
+            help("Less damage than this stays on the car and costs no time. From this on the crew repairs it.");
+        }
+        if (changed)
+            save_repair(selected);
+    }
+
+    // v1.1.11: the VR tab. The set-up, then the pictures to place the boxes (vr_draw.h). While it is open, the headset shows all three.
+    void draw_vr_page()
+    {
+        namespace vs = pitmod::vr_setup;
+        const ULONGLONG now = GetTickCount64();
+        pitmod::monitor::g_vr_page_ms = now;
+        pitmod::tab_draw::work_in_progress("Work in progress");
+        help("VR is new and may not work for everybody yet.\nTested with SteamVR (OpenVR) only. OpenXR (for example OpenComposite) is not tested yet.");
+        // v0.49.1 (vr_setup.h): in VR ReShade has to be dinput8.dll. One click renames it; nothing is deleted.
+        static std::string setup_text;
+        static vs::State state;
+        static ULONGLONG state_ms = 0;
+        static bool restart = false;                     // renamed: the loaded ReShade keeps its old name until the game restarts
+        if (state_ms == 0 || now - state_ms > 3000)      // looks at files: not every frame
+        {
+            state = vs::read_state();
+            state_ms = now;
+        }
+        const bool ready = state.host_found && state.host_in_game_folder && _wcsicmp(state.host_name.c_str(), L"dinput8.dll") == 0;
+        if (restart)
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "Restart the game to finish.");
+        else if (ready)
+            ImGui::TextColored(ImVec4(0.49f, 0.88f, 0.55f, 1.0f), "ReShade is ready for VR.");
+        else
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "ReShade is not set up for VR yet.");
+        ImGui::SameLine();
+        if (ImGui::Button(ready ? "Undo##vrsetup" : "Set up ReShade for VR##vrsetup"))
+        {
+            setup_text = vs::run(ready);
+            state_ms = 0;
+            const bool done = setup_text.rfind("Done", 0) == 0;
+            restart = restart || done;
+            // v0.49.3: the set-up also turns the headset panel on (the player wants VR: no second box to find).
+            if (!ready && done && !g_settings.vr_panel)
+            {
+                g_settings.vr_panel = true;
+                reshade::set_config_value(nullptr, kSection, "VRPanel", true);
+                pitmod::log::line("VR panel enabled by \"Set up ReShade for VR\"");
+            }
+        }
+        help("In VR, SteamVR loads Windows' own dxgi.dll first, so ReShade must be dinput8.dll.\nThis renames ReShade's dxgi.dll in the game folder to dinput8.dll (Undo: back). Then restart the game.\nIf you run ReShade's setup again later, it puts a dxgi.dll back: delete that one, or the game won't start.");
+        if (!setup_text.empty())
+            ImGui::TextWrapped("%s", setup_text.c_str());
+        // The set-up ticks this by itself. Before it, the headset can't show anything, so there is nothing to tick.
+        if (ready || restart || g_settings.vr_panel)
+        {
+            if (ImGui::Checkbox("Show EasyPit in the VR headset", &g_settings.vr_panel))
+            {
+                reshade::set_config_value(nullptr, kSection, "VRPanel", g_settings.vr_panel);
+                pitmod::log::line("VR panel %s in the Add-ons tab", g_settings.vr_panel ? "enabled" : "disabled");
+            }
+            help("The fuel bar, the tyre menu and the repair box, where you put them below.");
+        }
+
+        ImGui::SeparatorText("Where they are");
+        if (!g_settings.vr_panel)
+            ImGui::TextDisabled(ready || restart ? "Tick the box above to see them in the headset." : "Set up ReShade for VR first to see them in the headset.");
+        else if (pitmod::monitor::g_vr_shown && pitmod::monitor::g_vr_last == pitmod::vr_panel::shown)
+            ImGui::TextColored(ImVec4(0.49f, 0.88f, 0.55f, 1.0f), "In your headset now: drag a box and see it move.");
+        else
+            ImGui::TextDisabled("In VR they show in the headset while this tab is open.");
+        help("Drag a box in the upper picture to put it left, right, up or down, and in the lower one to put it closer or further away.\nToo high, too low or to the side? Look straight ahead and reset the seated position in SteamVR.");
+        if (pitmod::vr_draw::draw(g_settings.vr))
+            save_vr();
     }
 
     // v0.43.0: everything new in one place. Marked "these features might not work".
@@ -3539,41 +4304,6 @@ namespace
     {
         ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "These features are new and may not work yet.");
         own_layout_panel(GetTickCount64());
-        ImGui::SeparatorText("VR headset (SteamVR)");
-        if (ImGui::Checkbox("Show the pit menu in the VR headset", &g_settings.vr_panel))
-        {
-            reshade::set_config_value(nullptr, kSection, "VRPanel", g_settings.vr_panel);
-            pitmod::log::line("VR panel %s in the Add-ons tab", g_settings.vr_panel ? "enabled" : "disabled");
-        }
-        help("The fuel bar straight ahead, the tyre menu where you set it below (from your eyes at the last SteamVR recentre).\nTested with SteamVR (OpenVR) only. OpenXR (for example OpenComposite) is not tested yet.");
-        // v0.49.1 (vr_setup.h): in VR ReShade has to be dinput8.dll. One click renames it; nothing is deleted.
-        static std::string vr_setup_text;
-        if (ImGui::Button("Set up ReShade for VR"))
-        {
-            vr_setup_text = pitmod::vr_setup::run(false);
-            // v0.49.3: the set-up also turns the headset panel on (the player wants VR: no second box to find).
-            if (vr_setup_text.rfind("Done", 0) == 0 && !g_settings.vr_panel)
-            {
-                g_settings.vr_panel = true;
-                reshade::set_config_value(nullptr, kSection, "VRPanel", true);
-                pitmod::log::line("VR panel enabled by \"Set up ReShade for VR\"");
-            }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Undo##vrsetup"))
-            vr_setup_text = pitmod::vr_setup::run(true);
-        help("In VR, SteamVR loads Windows' own dxgi.dll first, so ReShade must be dinput8.dll.\nThis renames ReShade's dxgi.dll in the game folder to dinput8.dll (Undo: back). Then restart the game.\nIf you run ReShade's setup again later, it puts a dxgi.dll back: delete that one, or the game won't start.");
-        if (!vr_setup_text.empty())
-            ImGui::TextWrapped("%s", vr_setup_text.c_str());
-        if (g_settings.vr_panel)
-        {
-            if (ImGui::SliderInt("Menu left / right (cm)", &g_settings.vr_menu_x_cm, -100, 100))
-                reshade::set_config_value(nullptr, kSection, "VRMenuXCm", g_settings.vr_menu_x_cm);
-            if (ImGui::SliderInt("Menu down / up (cm)", &g_settings.vr_menu_y_cm, -100, 50))
-                reshade::set_config_value(nullptr, kSection, "VRMenuYCm", g_settings.vr_menu_y_cm);
-            if (ImGui::SliderInt("Menu distance (cm)", &g_settings.vr_menu_z_cm, 30, 200))
-                reshade::set_config_value(nullptr, kSection, "VRMenuZCm", g_settings.vr_menu_z_cm);
-        }
     }
 }
 
@@ -3584,26 +4314,38 @@ void pitmod::monitor::draw_settings_tab()
     ImGui::TextDisabled("EasyPit v%s", AMS2PITMOD_VERSION);
     if (!ImGui::BeginTabBar("##ams2pitmod_tabs", ImGuiTabBarFlags_None))
         return;
-    if (ImGui::BeginTabItem("  Controls  "))
+    namespace td = pitmod::tab_draw;
+    if (td::tab("Controls", tab_icons::wheel_round))
     {
         draw_controls_tab();
         ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("  Screen  "))
+    if (td::tab("Layout", tab_icons::move_box))
     {
-        draw_screen_page();
+        layout_settings();
         ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("  Settings  "))
+    if (td::tab("VR", tab_icons::vr_outline))
+    {
+        draw_vr_page();
+        ImGui::EndTabItem();
+    }
+    if (td::tab("Damage", tab_icons::car_wrench))
+    {
+        draw_damage_page();
+        ImGui::EndTabItem();
+    }
+    if (td::tab("Settings", tab_icons::gear_eight))
     {
         draw_settings_page();
         ImGui::EndTabItem();
     }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.10f, 1.0f));   // stands out: it is not like the others
-    const bool wip = ImGui::BeginTabItem("  Work in progress  ");
+    ImGui::PushStyleColor(ImGuiCol_Text, td::kWorkInProgress);   // stands out: it is not like the others
+    const bool wip = td::tab("Work in progress", tab_icons::cone);
     ImGui::PopStyleColor();
     if (wip)
     {
+        ImGui::SeparatorText("Tyre layout");
         draw_wip_page();
         ImGui::EndTabItem();
     }
@@ -3615,6 +4357,8 @@ void pitmod::monitor::draw_settings_tab()
     }
     if (ImGui::BeginTabItem("Testing"))
     {
+        draw_pit_button_tests();
+        ImGui::Separator();
         if (ImGui::Checkbox("Leave no extra pit setup behind after a tyre pick", &g_settings.clean_setups))
         {
             reshade::set_config_value(nullptr, kSection, "CleanSetups", g_settings.clean_setups);
@@ -3657,6 +4401,13 @@ void pitmod::monitor::draw_settings_tab()
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Read only. Writes the car's damage (shared memory) to the log around a pit stop, and next to the crew's\nrepair requests when \"Listen to the pit crew\" is on. For crash tests (test D0b).");
+        if (ImGui::Checkbox("Test: log pit-lane signals", &g_settings.pit_signals))
+        {
+            reshade::set_config_value(nullptr, kSection, "TestPitSignals", g_settings.pit_signals);
+            log::line("Test: pit-lane signals %s in the Add-ons tab", g_settings.pit_signals ? "enabled" : "disabled");
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Read only. Writes to the log when the game's own values say the car is on the pit lane's path, next to the\nshared memory's pit mode, and a summary at each pit entry (test PL1).");
         if (ImGui::Checkbox("Log rain forecast and refuelling (read only)", &g_settings.probe))
         {
             reshade::set_config_value(nullptr, kSection, "Probe", g_settings.probe);

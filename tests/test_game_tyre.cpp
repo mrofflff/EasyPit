@@ -559,6 +559,51 @@ namespace
                         }
     }
 
+    // v1.1.15, only the fuel: the tyre in the pit request stays, whatever it is and whatever the game's menu still shows, and so do the
+    // saved setups. A pick later on replaces both. With our menu off nobody calls menu_opened().
+    void fuel_with_the_tyre_as_it_is()
+    {
+        const std::map<std::wstring, std::pair<int, float>> contents = {{kDefault, {0, 0.0f}}, {L"test", {1, 20.0f}}};
+        for (const wchar_t *in_car : {kDefault, L"test"})
+            for (int plan : {0, 1, 3, 5, 7})
+                for (int shown : {0, 3, 7})
+                    for (int litres : {0, 20, 57})
+                        for (bool opened : {false, true})
+                            for (uint64_t pick_at : {uint64_t{0}, uint64_t{120}, uint64_t{700}, uint64_t{4000}})
+                            {
+                                g_saved = {{L"test", false}, {kDefault, true}};
+                                g_contents = contents;
+                                g_in_car = in_car;
+                                Setter s;
+                                s.set_cleanup(Cleanup::protect);
+                                Fake f(shown, kRsr);
+                                g_request = plan;
+                                f.set_fuel(20, 20);
+                                s.allow(0);
+                                if (opened)
+                                    s.menu_opened();
+                                s.request_set(tyre_keep, 10, litres);
+                                Snapshot r = run(s, f, kSaving, 20, pick_at == 0 ? 2000 : pick_at);
+                                CHECK(g_request == plan && r.target == plan && r.before == plan);
+                                if (pick_at != 0)
+                                {
+                                    s.request_set(3, pick_at, 40);
+                                    r = run(s, f, kSaving, pick_at + 10, pick_at + 2000);
+                                }
+                                CHECK(r.status == Status::ok && r.fuel_status == Status::ok);
+                                CHECK(g_request == (pick_at == 0 ? plan : 3) && g_fuel == (pick_at == 0 ? static_cast<float>(litres) : 40.0f));
+                                CHECK(r.saved.error[0] == '\0' && s.cleanup_works() && g_saved.size() == 2 && g_contents[L"test"] == contents.at(L"test") && g_contents[kDefault] == contents.at(kDefault));
+                            }
+        Fake f(3, kRsr);                                // no pit request record: gives up, nothing touched
+        f.set_fuel(20, 20);
+        g_request = -1;
+        Setter s;
+        s.allow(0);
+        s.request_set(tyre_keep, 0, 57);
+        const Snapshot r = run(s, f, kFn, 10, 2000);
+        CHECK(r.status == Status::failed && r.fuel_status == Status::failed && g_steps == 0 && g_fuel_steps == 0 && g_fuel == 20);
+    }
+
     // The list as it lies in the game's memory: 3 setups in the first block, 2 in the second, junk in the unused bytes.
     void reads_the_games_list()
     {
@@ -973,6 +1018,7 @@ int main()
     game_menu_reacts_to_the_same_presses();
     fuel_picked_after_the_tyre();
     no_tyre_by_default();
+    fuel_with_the_tyre_as_it_is();
     reads_the_games_list();
     unexpected_lists_are_left_alone();
     session_ends_during_the_clean_up();

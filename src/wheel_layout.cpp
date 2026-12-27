@@ -174,6 +174,8 @@ pitmod::Binds pitmod::Binds::reset(const Binds &remembered) const
             out.slot[a] = remembered.slot[a];
     else
         out.slot[kPitAction] = slot[kPitAction];
+    out.slot[kDamageAction] = slot[kDamageAction];           // not a part of the menu; a button the menu now uses again goes there
+    out.drop_doubles();
     return out;
 }
 
@@ -232,7 +234,8 @@ bool pitmod::BindPicker::update(uint64_t now, const std::vector<Device> &devices
     const char *why = pressed.size() > 1 ? "That was more than one button. Press only one." : Binds::refused(pressed[0]);
     if (why != nullptr)
     {
-        m_message = why;
+        // The D-pad does not help here: say what does.
+        m_message = pressed.size() == 1 && m_action == kDamageAction ? "A gamepad button does not work for this yet: use a wheel or a button box." : why;
         return false;
     }
     m_found = pressed[0];

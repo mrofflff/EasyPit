@@ -28,14 +28,15 @@ namespace pitmod::dpad_hook
     bool install(const char **why);              // true also if only DirectInput or only XInput could be hooked; why tells
     void uninstall();
     bool installed();
-    // Every frame. hats: hide D-pads, buttons: hide those of set_buttons.
-    void set_filtering(bool hats, uint64_t now_ms, bool buttons = false);
+    // Every frame. hats: hide D-pads, buttons: hide those of set_buttons, except the `damage` ones, which have a switch of their own.
+    void set_filtering(bool hats, uint64_t now_ms, bool buttons = false, bool damage = false);
     constexpr int kMaskButtons = 32;
     struct WheelMask
     {
         uint32_t device = 0;                     // VID << 16 | PID
         // v0.39.0: every button that our menu uses (directions, Confirm, Move left, Move right, the box buttons); numbers from 1, 0 = none.
         std::array<int, kMaskButtons> buttons{};
+        uint32_t damage = 0;                     // v1.1.1: bit i = buttons[i] is the Auto damage button, hidden only while its box is shown
         bool operator==(const WheelMask &) const = default;
     };
     void set_buttons(const std::vector<WheelMask> &wheels);

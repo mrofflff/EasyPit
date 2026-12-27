@@ -28,7 +28,9 @@ namespace pitmod
         // raw: what is really held. Returns what the game may see.
         uint32_t apply(uint32_t raw, bool filtering);
         // The same for any 32 bits (wheel buttons, one bit each), not only the four directions.
-        uint32_t apply_bits(uint32_t raw, bool filtering);
+        uint32_t apply_bits(uint32_t raw, bool filtering) { return apply_some(raw, filtering ? ~0u : 0u); }
+        // v1.1.1: only the bits in `hide` are filtered now; each bit has its own hold, so one group can end while another goes on.
+        uint32_t apply_some(uint32_t raw, uint32_t hide);
         // The same for a hat value. If nothing is hidden the value is passed on exactly as it came.
         uint32_t apply_pov(uint32_t pov, bool filtering);
 

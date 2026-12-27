@@ -78,7 +78,7 @@ namespace
     Pad g_pads[XUSER_MAX_COUNT];
     std::vector<pitmod::dpad_hook::WheelMask> g_wheels;
 
-    std::atomic<bool> g_active{false}, g_filtering{false}, g_filtering_buttons{false};
+    std::atomic<bool> g_active{false}, g_filtering{false}, g_filtering_buttons{false}, g_filtering_damage{false};
     std::atomic<ULONGLONG> g_filtering_at{0};
     std::atomic<uint32_t> g_presses{0}, g_reads{0};
     std::atomic<int> g_inside{0};
@@ -93,7 +93,10 @@ namespace
     bool for_game() { return g_active && g_own_thread.load() != GetCurrentThreadId(); }
     bool current(ULONGLONG now) { return now - g_filtering_at.load() < pitmod::dpad_hook::kStaleMs; }
     bool filtering(ULONGLONG now) { return g_filtering.load() && current(now); }
-    bool filtering_buttons(ULONGLONG now) { return g_filtering_buttons.load() && current(now); }
+    uint32_t hidden_buttons(const pitmod::dpad_hook::WheelMask &w, ULONGLONG now)
+    {
+        return !current(now) ? 0u : (g_filtering_buttons.load() ? ~w.damage : 0u) | (g_filtering_damage.load() ? w.damage : 0u);
+    }
 
     void *original(void *self, Hook Table::*fn)
     {
@@ -177,12 +180,23 @@ namespace
         return d;
     }
 
-    uint32_t pass(HoldFilter &f, uint32_t value, bool is_pov, bool on, bool bits = false)
+    uint32_t pass(HoldFilter &f, uint32_t value, bool is_pov, bool on)
     {
         const uint32_t before = f.presses_hidden();
-        const uint32_t out = is_pov ? f.apply_pov(value, on) : bits ? f.apply_bits(value, on) : f.apply(value, on);
+        const uint32_t out = is_pov ? f.apply_pov(value, on) : f.apply(value, on);
         g_presses += f.presses_hidden() - before;
         if (out != value)
+            ++g_reads;
+        return out;
+    }
+
+    // The buttons of a WheelMask; hide: those that are hidden now.
+    uint32_t pass_buttons(HoldFilter &f, uint32_t raw, uint32_t hide)
+    {
+        const uint32_t before = f.presses_hidden();
+        const uint32_t out = f.apply_some(raw, hide);
+        g_presses += f.presses_hidden() - before;
+        if (out != raw)
             ++g_reads;
         return out;
     }
@@ -254,7 +268,7 @@ namespace
             for (int i = 0; i < pitmod::dpad_hook::kMaskButtons; ++i)
                 if (const DWORD at = button_offset(*d, w->buttons[i]); at != 0 && (bytes[at] & 0x80) != 0)
                     raw |= button_bit(i);
-            const uint32_t seen = pass(d->buttons, raw, false, filtering_buttons(now), true);
+            const uint32_t seen = pass_buttons(d->buttons, raw, hidden_buttons(*w, now));
             for (int i = 0; i < pitmod::dpad_hook::kMaskButtons; ++i)
                 if (const DWORD at = button_offset(*d, w->buttons[i]); at != 0 && (raw & ~seen & button_bit(i)) != 0)
                     bytes[at] = 0;
@@ -298,7 +312,7 @@ namespace
                     {
                         const bool down = (e->dwData & 0x80) != 0;
                         const uint32_t raw = down ? d->buttons.raw() | button_bit(b) : d->buttons.raw() & ~button_bit(b);
-                        if ((pass(d->buttons, raw, false, filtering_buttons(now), true) & button_bit(b)) == 0 && down)
+                        if ((pass_buttons(d->buttons, raw, hidden_buttons(*w, now)) & button_bit(b)) == 0 && down)
                             e->dwData = 0;
                     }
         }
@@ -453,7 +467,7 @@ bool pitmod::dpad_hook::install(const char **why)
         for (Pad &p : g_pads)
             p = Pad{};
     }
-    g_filtering = g_filtering_buttons = false;
+    g_filtering = g_filtering_buttons = g_filtering_damage = false;
     bool dinput = false;
     for (Table &t : g_tables)        // known from an earlier session: no need to ask DirectInput again
         if (void **vtable = t.vtable.load(); vtable != nullptr)
@@ -473,7 +487,7 @@ void pitmod::dpad_hook::uninstall()
         return;
     // No lock here: at the end of the game a thread that held it may be gone already.
     g_active = false;
-    g_filtering = g_filtering_buttons = false;
+    g_filtering = g_filtering_buttons = g_filtering_damage = false;
     bool ok = true;
     for (Table &t : g_tables)
     {
@@ -498,11 +512,12 @@ pitmod::dpad_hook::OwnRead::~OwnRead() { g_own_thread = 0; }
 
 bool pitmod::dpad_hook::installed() { return g_installed; }
 
-void pitmod::dpad_hook::set_filtering(bool hats, uint64_t now_ms, bool buttons)
+void pitmod::dpad_hook::set_filtering(bool hats, uint64_t now_ms, bool buttons, bool damage)
 {
     g_filtering_at = now_ms;
     g_filtering = hats && g_installed;
     g_filtering_buttons = buttons && g_installed;
+    g_filtering_damage = damage && g_installed;
 }
 
 void pitmod::dpad_hook::set_buttons(const std::vector<WheelMask> &wheels)

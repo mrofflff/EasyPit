@@ -27,18 +27,12 @@ namespace pitmod
 
     uint32_t HoldFilter::apply(uint32_t raw, bool filtering) { return apply_bits(raw & kDPadMask, filtering); }
 
-    uint32_t HoldFilter::apply_bits(uint32_t raw, bool filtering)
+    uint32_t HoldFilter::apply_some(uint32_t raw, uint32_t hide)
     {
-        const uint32_t pressed = raw & ~m_raw;
+        for (uint32_t b = raw & ~m_raw & hide; b != 0; b &= b - 1)
+            ++m_presses;
         m_raw = raw;
-        if (filtering)
-        {
-            for (uint32_t b = pressed; b != 0; b &= b - 1)
-                ++m_presses;
-            m_hidden = raw;
-        }
-        else
-            m_hidden &= raw;
+        m_hidden = raw & (m_hidden | hide);
         return raw & ~m_hidden;
     }
 

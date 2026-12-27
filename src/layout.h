@@ -54,6 +54,22 @@ namespace pitmod::layout
     // Puts the element where r is (onto the screen). place() then gives the same rectangle, up to rounding to whole pixels.
     void move_to(Element &e, Rect r, Size screen);
 
+    // v1.1.14, the grid of the edit mode: lines every px pixels, counted from the middle of the screen. On: the middle of a dragged element
+    // jumps from line to line, so also exactly to the middle of the screen; dragged against an edge it still goes all the way.
+    struct Grid
+    {
+        bool on = false;
+        int px = 40;
+    };
+    constexpr int kMinGrid = 10, kMaxGrid = 200;
+    Rect snap(Rect r, Size screen, const Grid &grid);
+    int grid_line_step(int px);                // between the lines that are drawn: a multiple of px, never closer than 20 pixels
+    struct Centred
+    {
+        bool x = false, y = false;
+    };
+    Centred centred(Rect r, Size screen);      // up to the rounding to whole pixels
+
     // Sliding in and out, shown = 0 to 1. Close to the left or right edge: from outside the screen. Elsewhere: a short way, while fading.
     struct Slide
     {

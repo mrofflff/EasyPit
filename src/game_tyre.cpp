@@ -373,7 +373,7 @@ namespace
 const char *pitmod::game_tyre::tyre_name(int id)
 {
     static const char *const names[] = {"None", "Hard", "Medium", "Soft", "Intermediate", "Wet", "Extreme", "Auto"};
-    return id >= 0 && id < 8 ? names[id] : "?";
+    return id >= 0 && id < 8 ? names[id] : id == tyre_keep ? "the same tyre" : "?";
 }
 
 int pitmod::game_tyre::tyre_from_request(uint8_t change, uint8_t tyre_bit)
@@ -703,6 +703,9 @@ void Setter::on_update(void *manager, const Functions &fn, uint64_t now_ms, uint
     }
     if (!setting || m_s.status != Status::pending)
         return;
+
+    if (m_s.target == tyre_keep)
+        m_s.target = requested;   // read just now, so a change in the game's own menu is kept
 
     if (m_applied && value == m_s.target && requested == m_s.target)
     {

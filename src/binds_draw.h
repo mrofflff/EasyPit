@@ -32,6 +32,8 @@ namespace pitmod::binds_draw
         // v0.43.0: false = Buttons (the cross), true = Rotary (Move left, Move right, Confirm in one row). The pit button is in both,
         // with its second place as a small "Custom release button" box under it.
         bool rotary = false;
+        bool repairs_always = false;                         // v1.1.19: "Repair box: Always": the Repairs button works all the time while driving
+        bool hides_buttons = true;                           // "Hide menu buttons from the game": the game does not get a button while it is ours
     };
     struct Out
     {

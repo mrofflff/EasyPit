@@ -132,6 +132,41 @@ namespace
         CHECK(checked({0, 0, 1, 1}, 1).moved());
     }
 
+    void grid()
+    {
+        CHECK(!Grid{}.on);
+        for (const Size s : kScreens)
+            for (const Size z : {kSizes[0], kSizes[1]})
+                for (int px : {kMinGrid, 40, 77, kMaxGrid})
+                {
+                    const Grid on{true, px};
+                    const float space_x = s.w - z.w, space_y = s.h - z.h, reach = static_cast<float>(px) * 0.5f - 0.1f;
+                    CHECK(snap({123, 45, z.w, z.h}, s, {false, px}).x == 123 && snap({123, 45, z.w, z.h}, s, {false, px}).y == 45);
+                    // Close to the middle: exactly the middle, and it stays there with another size of the element.
+                    if (reach < space_x * 0.5f && reach < space_y * 0.5f)
+                        for (float off : {-reach, 0.0f, reach})
+                        {
+                            Element e;
+                            move_to(e, snap({space_x * 0.5f + off, space_y * 0.5f - off, z.w, z.h}, s, on), s);
+                            CHECK(e.x == 0.5f && e.y == 0.5f);
+                            const Rect r = place(e, bar(), {z.w + 11, z.h}, s);
+                            CHECK(centred(r, s).x && centred(r, s).y);
+                        }
+                    // Against an edge: all the way. Anywhere: on the screen, and on a line or at an edge.
+                    const Rect corner = snap({-50, 99999, z.w, z.h}, s, on);
+                    CHECK(corner.x == 0 && corner.y == space_y);
+                    for (float x = 3; x < space_x; x += 41)
+                    {
+                        const Rect r = snap({x, 10, z.w, z.h}, s, on);
+                        const float lines = (r.x + z.w * 0.5f - s.w * 0.5f) / static_cast<float>(px);
+                        CHECK(on_screen(r, s) && (near(lines, std::round(lines), 0.001f) || r.x == 0 || r.x == space_x));
+                    }
+                }
+        CHECK(snap({5, 5, 3000, 100}, {1920, 1080}, {true, 40}).x == -540);        // too big: centred
+        CHECK(!centred({0, 490, 344, 100}, {1920, 1080}).x && centred({0, 490, 344, 100}, {1920, 1080}).y);
+        CHECK(grid_line_step(10) == 20 && grid_line_step(15) == 30 && grid_line_step(20) == 20 && grid_line_step(40) == 40);
+    }
+
     void sliding()
     {
         const Size s{1920, 1080};
@@ -152,6 +187,7 @@ int main()
     corners_stay_corners();
     too_big();
     from_the_ini();
+    grid();
     sliding();
     std::printf("layout: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

@@ -15,10 +15,11 @@
 namespace pitmod
 {
     // v0.39.0: Confirm, Move right, Move left (v0.42.0 names; were Next / Previous; a knob turn) and the buttons of the six boxes of the own tyre layout.
-    constexpr int kActions = 14, kPitAction = 4, kConfirmAction = 5, kMoveRightAction = 6, kMoveLeftAction = 7, kBoxAction = 8, kSlots = 2;
+    constexpr int kActions = 15, kPitAction = 4, kConfirmAction = 5, kMoveRightAction = 6, kMoveLeftAction = 7, kBoxAction = 8, kSlots = 2;
+    constexpr int kDamageAction = 14;                        // v1.1.0: AUTO DAMAGE on / off; v1.1.1: only while its box is shown
     constexpr int kWizardActions = 5;                        // "Set up my buttons" asks for these: the cross and the pit button
     constexpr const char *kActionNames[kActions] = {"Up", "Down", "Left", "Right", "Pit button", "Confirm", "Move right", "Move left",
-        "Box 1", "Box 2", "Box 3", "Box 4", "Box 5", "Box 6"};
+        "Box 1", "Box 2", "Box 3", "Box 4", "Box 5", "Box 6", "Repairs"};
 
     constexpr uint32_t device_id(uint16_t vid, uint16_t pid) { return static_cast<uint32_t>(vid) << 16 | pid; }
     // PlayStation, Xbox and Steam controllers: their D-pad and pit button come from the game and need no setup.
@@ -64,7 +65,8 @@ namespace pitmod
         // cross and the pit button are taken. false: not such a line, or no button in it.
         static bool from_summary(const std::string &line, Binds *out);
         // What a reset gives: the cross and the pit button of `remembered` if it has a pit button; otherwise the cross cleared (a real
-        // D-pad moves the menu) and this set's pit button kept. Confirm, Move left / right and the box buttons are cleared in both.
+        // D-pad moves the menu) and this set's pit button kept. Confirm, Move left / right and the box buttons are cleared in both; the Auto damage
+        // button is kept, unless the remembered set uses it.
         Binds reset(const Binds &remembered) const;
     };
 

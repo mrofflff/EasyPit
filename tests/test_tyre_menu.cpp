@@ -2,6 +2,7 @@
 // Run with: ctest --preset release   (or build\Release\test_tyre_menu.exe)
 
 #include "after_stop.h"
+#include "fuel_request.h"
 #include "tyre_menu.h"
 
 #include <cstdio>
@@ -867,6 +868,62 @@ namespace
         CHECK(f.press(Up, 1200, &ev) && ev.back().type == Type::fuel && ev.back().litres == 30);
     }
 
+    // v1.1.15: the fuel once per pit request, without a tyre pick.
+    void fuel_request()
+    {
+        using R = pitmod::FuelRequest;
+        R::Inputs none;
+        none.active = none.ready = none.playing = none.no_request = true;
+        none.litres = 40;
+        R::Inputs asked = none;
+        asked.no_request = false;
+        asked.requested = true;
+        R::Inputs box = asked, out = asked;
+        box.in_box = true;
+        out.leaving = true;
+        auto with = [](R::Inputs i, bool R::Inputs::*what, bool value) { i.*what = value; return i; };
+        {
+            R r;
+            CHECK(!r.update(none) && r.update(asked) && !r.update(asked));           // once
+            CHECK(!r.update(none) && r.update(asked));                               // asked again
+            CHECK(!r.update(box) && !r.update(out) && !r.update(asked));             // the stop, and its request still there on the track
+            CHECK(!r.update(none) && r.update(asked));                               // the next stop
+        }
+        {
+            R r;                                                                     // 27 Dec, Spielberg: low on fuel, the game makes it its engineer's request: once
+            const R::Inputs engineer = with(asked, &R::Inputs::requested, false);
+            CHECK(!r.update(none) && r.update(asked) && !r.update(engineer) && !r.update(asked) && !r.update(engineer));
+            CHECK(!r.update(with(engineer, &R::Inputs::in_box, true)) && !r.update(with(engineer, &R::Inputs::leaving, true)) && !r.update(engineer));
+            CHECK(!r.update(none) && r.update(asked));
+        }
+        {
+            R r;                                                                     // waits for the connection, the game and the litres
+            CHECK(!r.update(with(asked, &R::Inputs::ready, false)) && !r.update(with(asked, &R::Inputs::playing, false)));
+            R::Inputs unknown = asked;
+            unknown.litres = -1;
+            CHECK(!r.update(unknown) && r.update(asked));
+        }
+        {
+            R r;                                                                     // too late in the box
+            CHECK(!r.update(with(asked, &R::Inputs::ready, false)) && !r.update(box) && !r.update(out) && !r.update(asked));
+        }
+        {
+            R r;                                                                     // a tyre pick took the fuel with it
+            CHECK(!r.update(with(asked, &R::Inputs::ready, false)));
+            r.sent();
+            CHECK(!r.update(asked) && !r.update(none) && r.update(asked));
+        }
+        {
+            R r;                                                                     // off: nothing; switched on during the request: now
+            CHECK(!r.update(with(asked, &R::Inputs::active, false)) && r.update(asked));
+        }
+        {
+            R r;                                                                     // after the stop another schedule, then a new request
+            R::Inputs other = with(asked, &R::Inputs::requested, false);
+            CHECK(r.update(asked) && !r.update(box) && !r.update(out) && !r.update(other) && r.update(asked));
+        }
+    }
+
     // v0.49.1: "no tyre change" once after every stop, only back on the track with no pit request and the game playing.
     void after_stop()
     {
@@ -913,6 +970,7 @@ namespace
 int main()
 {
     after_stop();
+    fuel_request();
     fuel_after_tyre();
     fuel_own_amount();
     fuel_ignored_or_interrupted();

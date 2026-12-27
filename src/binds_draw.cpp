@@ -49,13 +49,29 @@ namespace
         return hit;
     }
 
+    // v1.1.19: a (?) with a tooltip inside a box; a click on it does nothing. The spot like the others before the box, the text after it.
+    constexpr const char *kHelpMark = "(?)";
+    ImVec2 help_size() { return ImGui::CalcTextSize(kHelpMark, nullptr, false, -1.0f); }
+    void help_text_at(ImDrawList *dl, ImVec2 at, bool hovered) { dl->AddText(at, col(1.0f, 1.0f, 1.0f, hovered ? 0.95f : 0.40f), kHelpMark, nullptr); }
+
+    // What a button does and when it works. v1.1.20: only for the pit button and Repairs, the buttons of the tyre menu speak for themselves.
+    const char *help_text(int action, const pitmod::binds_draw::View &view)
+    {
+        switch (action)
+        {
+        case pitmod::kPitAction: return "Stops the fuel and lets you go. Works while you stand in the pit box.";
+        case pitmod::kDamageAction: return view.repairs_always ? "Switches repairs on or off. Works at any time while you drive." : "Switches repairs on or off. Works while the repair box shows.";
+        default: return nullptr;
+        }
+    }
+
     void cross_mark(ImDrawList *dl, ImVec2 c, float k, ImU32 ink)
     {
         dl->AddLine(ImVec2(c.x - k, c.y - k), ImVec2(c.x + k, c.y + k), ink, 1.5f);
         dl->AddLine(ImVec2(c.x - k, c.y + k), ImVec2(c.x + k, c.y - k), ink, 1.5f);
     }
 
-    void draw_box(ImDrawList *dl, ImVec2 a, ImVec2 b, int action, const Box &box_in, int seconds, pitmod::binds_draw::Out &out, bool single = false)
+    void draw_box(ImDrawList *dl, ImVec2 a, ImVec2 b, int action, const Box &box_in, int seconds, const char *help, pitmod::binds_draw::Out &out, bool single = false)
     {
         Box box = box_in;                                    // single: only its first place (the second has a box of its own)
         if (single)
@@ -81,12 +97,18 @@ namespace
             if (spot("plus", ImVec2(m.x - fs * 3.0f, y2 - xs * 0.5f), ImVec2(fs * 6.0f, xs), "Add a second button for this (click, then press it)", &on_plus))
                 out.pick = action, out.pick_slot = 1;
         on_spot = on_x0 || on_x1 || on_plus;
+        const ImVec2 mark(a.x + fs * 0.8f + ImGui::CalcTextSize(pitmod::kActionNames[action], nullptr, false, -1.0f).x, a.y + fs * 0.25f);
+        const bool marked = help != nullptr && mark.x + help_size().x <= b.x - fs * 1.3f;      // a narrow box: in the tooltip of the box itself
+        bool on_help = false;
+        if (marked)
+            spot("help", mark, help_size(), help, &on_help);
+        on_spot = on_spot || on_help;
         ImGui::SetCursorScreenPos(a);
         if (ImGui::InvisibleButton("box", ImVec2(b.x - a.x, b.y - a.y), 0) && !on_spot && out.clear < 0 && out.pick < 0)
             out.pick = action, out.pick_slot = box.waiting >= 0 ? box.waiting : 0;
         const bool hover = !on_spot && ImGui::IsItemHovered(0);
         if (hover)
-            ImGui::SetTooltip("%s", box.waiting >= 0 ? "Click to cancel" : "Click, then press the button you want for this");
+            ImGui::SetTooltip("%s%s%s", help == nullptr || marked ? "" : help, help == nullptr || marked ? "" : "\n", box.waiting >= 0 ? "Click to cancel" : "Click, then press the button you want for this");
         ImGui::PopID();
 
         const ImVec4 edge = box.waiting >= 0 ? kYellow : kOrange;
@@ -124,6 +146,8 @@ namespace
             cross_mark(dl, ImVec2(b.x - fs * 0.7f, a.y + fs * 0.7f), fs * 0.2f, col(1.0f, 1.0f, 1.0f, on_x0 ? 1.0f : 0.30f));
         if (!box.button[1].empty() && box.waiting < 0)
             cross_mark(dl, ImVec2(b.x - fs * 0.7f, y2), fs * 0.2f, col(1.0f, 1.0f, 1.0f, on_x1 ? 1.0f : 0.30f));
+        if (marked)
+            help_text_at(dl, mark, on_help);
     }
 
     // v0.43.0: the pit button's second place, smaller, as "Custom release button": another button that stops the fuel and lets you go.
@@ -181,7 +205,8 @@ pitmod::binds_draw::Out pitmod::binds_draw::draw(const View &view, float max_wid
     const float left_h = view.rotary ? bh : 3.0f * bh + 2.0f * gap;                  // the cross, or one row
     const float release_h = fs * 3.0f, pit_y = view.rotary ? 0.0f : bh + gap;        // the pit box: beside the cross's middle row
     const float right_h = pit_y + bh + fs * 2.9f + release_h;
-    const ImVec2 size(pit_x + bw + pad, pad + title_h + std::max(left_h, right_h) + pad);
+    const float strip_y = pad + title_h + std::max(left_h, right_h) + pad;           // v1.1.0: the Repairs button, in a row of its own
+    const ImVec2 size(pit_x + bw + pad, strip_y + title_h + bh + pad);
     const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1(p0.x + size.x, p0.y + size.y);
 
     dl->AddRectFilled(p0, p1, col(0.06f, 0.065f, 0.075f, 0.95f), fs * 0.7f, 0);
@@ -190,7 +215,9 @@ pitmod::binds_draw::Out pitmod::binds_draw::draw(const View &view, float max_wid
     const ImU32 ink = col(1.0f, 1.0f, 1.0f, 0.95f), faint = col(1.0f, 1.0f, 1.0f, 0.12f);
     dl->AddText(ImVec2(p0.x + pad, p0.y + pad * 0.8f), ink, view.rotary ? "MOVE THE LIGHT, THEN CONFIRM" : "OUR MENU", nullptr);
     dl->AddText(ImVec2(p0.x + pit_x, p0.y + pad * 0.8f), ink, "IN THE PIT BOX", nullptr);
-    dl->AddLine(ImVec2(p0.x + pit_x - pad, p0.y + pad), ImVec2(p0.x + pit_x - pad, p1.y - pad), faint, 1.0f);
+    dl->AddLine(ImVec2(p0.x + pit_x - pad, p0.y + pad), ImVec2(p0.x + pit_x - pad, p0.y + strip_y - pad), faint, 1.0f);
+    dl->AddLine(ImVec2(p0.x + pad, p0.y + strip_y - pad * 0.4f), ImVec2(p1.x - pad, p0.y + strip_y - pad * 0.4f), faint, 1.0f);
+    dl->AddText(ImVec2(p0.x + pad, p0.y + strip_y), ink, view.repairs_always ? "WHILE YOU DRIVE" : "WHILE THE REPAIR BOX SHOWS", nullptr);
 
     const float gx = p0.x + pad, gy = p0.y + pad + title_h;
     if (view.rotary)
@@ -200,7 +227,7 @@ pitmod::binds_draw::Out pitmod::binds_draw::draw(const View &view, float max_wid
         for (int i = 0; i < 3; ++i)
         {
             const ImVec2 a(gx + static_cast<float>(i) * (bw + gap), gy);
-            draw_box(dl, a, ImVec2(a.x + bw, a.y + bh), kGroup[i], view.box[static_cast<size_t>(kGroup[i])], view.seconds, out);
+            draw_box(dl, a, ImVec2(a.x + bw, a.y + bh), kGroup[i], view.box[static_cast<size_t>(kGroup[i])], view.seconds, nullptr, out);
         }
         if (!view.pressed.empty())
             dl->AddText(ImVec2(gx, gy + bh + gap), col(kOrange.x, kOrange.y, kOrange.z, 1.0f), (view.pressed + " is pressed").c_str(), nullptr);
@@ -213,7 +240,7 @@ pitmod::binds_draw::Out pitmod::binds_draw::draw(const View &view, float max_wid
         for (int i = 0; i < 4; ++i)
         {
             const ImVec2 a(gx + static_cast<float>(column[i]) * (bw + gap), gy + static_cast<float>(row[i]) * (bh + gap));
-            draw_box(dl, a, ImVec2(a.x + bw, a.y + bh), i, view.box[static_cast<size_t>(i)], view.seconds, out);
+            draw_box(dl, a, ImVec2(a.x + bw, a.y + bh), i, view.box[static_cast<size_t>(i)], view.seconds, nullptr, out);
         }
         const ImVec2 mid(gx + 1.5f * bw + gap, gy + 1.5f * bh + gap);
         if (!view.pressed.empty())
@@ -226,11 +253,19 @@ pitmod::binds_draw::Out pitmod::binds_draw::draw(const View &view, float max_wid
     }
 
     const ImVec2 pit(p0.x + pit_x, gy + pit_y);
-    draw_box(dl, pit, ImVec2(pit.x + bw, pit.y + bh), kPitAction, view.box[kPitAction], view.seconds, out, true);
+    draw_box(dl, pit, ImVec2(pit.x + bw, pit.y + bh), kPitAction, view.box[kPitAction], view.seconds, help_text(kPitAction, view), out, true);
     text_centred(dl, ImVec2(pit.x + bw * 0.5f, pit.y + bh + fs * 0.75f), col(1.0f, 1.0f, 1.0f, 0.50f), "stops the fuel");
     text_centred(dl, ImVec2(pit.x + bw * 0.5f, pit.y + bh + fs * 1.85f), col(1.0f, 1.0f, 1.0f, 0.50f), "and lets you go");
     const ImVec2 rel(pit.x, pit.y + bh + fs * 2.9f);
     draw_release_box(dl, rel, ImVec2(rel.x + bw, rel.y + release_h), view.box[kPitAction], view.seconds, out);
+
+    const ImVec2 dmg(gx, p0.y + strip_y + title_h);
+    draw_box(dl, dmg, ImVec2(dmg.x + bw, dmg.y + bh), kDamageAction, view.box[kDamageAction], view.seconds, help_text(kDamageAction, view), out);
+    const float tx = dmg.x + bw + 2.0f * gap;
+    dl->AddText(ImVec2(tx, dmg.y + fs * 0.9f), col(1.0f, 1.0f, 1.0f, 0.60f), "Repairs: switches repairs on or off.", nullptr);
+    dl->AddText(ImVec2(tx, dmg.y + fs * 2.2f), col(1.0f, 1.0f, 1.0f, 0.60f), view.repairs_always ? "Works at any time while you drive." : "Works while the repair box shows (pit stop, damaged car).", nullptr);
+    dl->AddText(ImVec2(tx, dmg.y + fs * 3.5f), col(1.0f, 1.0f, 1.0f, 0.40f), !view.hides_buttons ? "The game gets the button too."
+        : view.repairs_always ? "The game won't get this button while you drive." : "The rest of the time the button is the game's.", nullptr);
 
     ImGui::SetCursorScreenPos(p0);
     ImGui::Dummy(size);

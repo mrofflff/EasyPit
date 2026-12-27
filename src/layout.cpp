@@ -19,6 +19,13 @@ namespace pitmod::layout
             const float space = screen - size;
             return space <= 0.0f ? 0.5f : std::clamp(at / space, 0.0f, 1.0f);
         }
+        float snap_axis(float at, float size, float screen, float px)
+        {
+            const float space = screen - size;
+            if (!(at > 0.0f && at < space))
+                return clamp_axis(at, size, screen);                        // at an edge, or too big
+            return std::clamp(space * 0.5f + std::round((at - space * 0.5f) / px) * px, 0.0f, space);
+        }
     }
 
     Element checked(Element e, float default_alpha)
@@ -67,6 +74,26 @@ namespace pitmod::layout
     {
         e.x = fraction(r.x, r.w, screen.w);
         e.y = fraction(r.y, r.h, screen.h);
+    }
+
+    Rect snap(Rect r, Size screen, const Grid &grid)
+    {
+        if (!grid.on || grid.px <= 0)
+            return r;
+        r.x = snap_axis(r.x, r.w, screen.w, static_cast<float>(grid.px));
+        r.y = snap_axis(r.y, r.h, screen.h, static_cast<float>(grid.px));
+        return r;
+    }
+
+    int grid_line_step(int px)
+    {
+        px = std::max(px, 1);
+        return px * ((20 + px - 1) / px);
+    }
+
+    Centred centred(Rect r, Size screen)
+    {
+        return {std::fabs(r.x + r.w * 0.5f - screen.w * 0.5f) <= 0.51f, std::fabs(r.y + r.h * 0.5f - screen.h * 0.5f) <= 0.51f};
     }
 
     Slide slide(Rect r, Size screen, float shown)

@@ -393,12 +393,42 @@ namespace
         NEAR(x.m.laps_to_go(), 6.0f, 0.02f);
     }
 
+    // v1.1.16: the safety margin on and off, for each of the three (2%, 20%, 50%): the zones, "Back to pits" and the litres together.
+    void safety_margin_on_and_off()
+    {
+        const struct { float laps; Q quality; float margin; } cases[] = {{4.0f, Q::measured, 0.02f}, {1.2f, Q::estimated, 0.2f}, {0.5f, Q::estimated, 0.5f}};
+        for (const auto &c : cases)
+            for (float extra : {0.0f, 1.0f, 2.5f})
+            {
+                Sim x;
+                x.s.laps_in_event = 25;
+                x.drive(c.laps);
+                x.fuel = 20;
+                x.feed();
+                auto set = x.m.settings();
+                CHECK(set.safety_margin);                               // on by default
+                set.cooldown_laps = extra;
+                x.m.set_settings(set);
+                const auto on = x.m.outlook();
+                CHECK(on.quality == c.quality && on.has_target);
+                NEAR(on.margin, c.margin, 1e-5f);
+                NEAR(x.m.pit_target(), on.needed * (1 + c.margin) + extra * on.per_lap, 0.01f);   // v1.1.21: none on the extra laps
+                const int litres_on = x.m.pit_litres();
+                set.safety_margin = false;
+                x.m.set_settings(set);
+                const auto off = x.m.outlook();
+                CHECK(off.margin == 0.0f && off.needed == on.needed && off.green_above == off.needed && off.red_below == on.red_below);
+                NEAR(x.m.pit_target(), off.needed + extra * off.per_lap, 0.01f);
+                CHECK(x.m.pit_litres() == std::min(100, static_cast<int>(std::ceil(x.m.pit_target() - 20.0f))) && x.m.pit_litres() < litres_on);
+            }
+    }
+
     void litres_for_the_stop()
     {
         Sim x;
         x.s.laps_in_event = 20;
         CHECK(x.m.pit_litres() == 100);      // nothing known yet: full tank
-        x.drive(4.0);                        // 48 L left, 16 laps need 48 L, and one lap after the finish, + 2% (v0.45: up to Back to pits)
+        x.drive(4.0);                        // 48 L left, 16 laps need 48 L, and + 2%, and one lap after the finish
         CHECK(x.m.pit_litres() >= 4 && x.m.pit_litres() <= 5);
         x.fuel = 20;
         x.feed();
@@ -416,11 +446,58 @@ namespace
         x.feed();
         CHECK(x.m.pit_litres() == -1);
 
-        Sim e;                               // only an estimate: half as much again, on the finish and the cooldown lap (v0.45)
+        Sim e;                               // only an estimate: half as much again, on the finish, not on the cooldown lap (v1.1.21)
         e.s.laps_in_event = 20;
         e.drive(0.5);
         CHECK(e.m.quality() == Q::estimated);
-        NEAR(static_cast<float>(e.m.pit_litres()), std::max(0.0f, (19.5f * 3 + 3) * 1.5f - 58.5f), 2.0f);
+        NEAR(static_cast<float>(e.m.pit_litres()), std::max(0.0f, 19.5f * 3 * 1.5f + 3 - 58.5f), 1.1f);
+    }
+
+    // A test stop of 2026-12-27 (Toyota GT-One, Spielberg, v1.1.19): 2.59 laps to go, 11.05 L a lap (an estimate after a full lap,
+    // 20%), 13.13 L in the tank. It asked for 35 L, with the 20% also on the lap back to the pits; now 33 (32.3, whole litres).
+    void gt_one_spielberg()
+    {
+        FuelModel m;
+        FuelModel::Sample s;
+        s.session = 5;
+        s.race_state = 1;
+        s.track_len = 4000;
+        s.capacity = 100;
+        s.laps_in_event = 5;
+        s.fuel = 60;
+        s.flag = 0;
+        m.update(s);
+        s.race_state = 2;
+        double dist = 0;
+        while (dist < 2.41 - 1e-6)
+        {
+            dist += 0.002;
+            s.ms += 200;
+            s.fuel -= 11.05f * 0.002f;
+            s.laps = static_cast<uint32_t>(dist + 1e-7);
+            s.lap_dist = static_cast<float>((dist + 1e-7 - s.laps) * 4000);
+            s.pit_mode = dist > 1.5 && dist < 1.51 ? 1 : 0;      // no clean lap yet
+            m.update(s);
+        }
+        s.fuel = 13.13f;
+        m.update(s);
+        const auto o = m.outlook();
+        CHECK(o.quality == Q::estimated && o.has_target);
+        NEAR(o.target_laps, 2.59f, 0.01f);
+        NEAR(o.per_lap, 11.05f, 0.05f);
+        NEAR(o.margin, 0.2f, 1e-5f);
+        NEAR(m.pit_target(), 2.59f * 11.05f * 1.2f + 11.05f, 0.3f);              // 45.4 L in the tank
+        CHECK(m.pit_litres() == 33);
+        auto set = m.settings();
+        set.cooldown_laps = 0;                                                   // Checkered flag
+        m.set_settings(set);
+        CHECK(m.pit_litres() == 22);
+        set.safety_margin = false;
+        m.set_settings(set);
+        CHECK(m.pit_litres() == 16);
+        set.cooldown_laps = 1;
+        m.set_settings(set);
+        CHECK(m.pit_litres() == 27);
     }
 
     // Finish + 1 lap, whatever is still to drive: short or long, measured or estimated.
@@ -516,8 +593,8 @@ namespace
         }
         if (g_print)
             std::printf("Spielberg 3 pick: tank %.1f L, add %d L, used to the finish %.1f L\n", tank, litres, used);
-        // v0.45: up to Back to pits, so the 50% margin also covers the cooldown lap: 72 L (58 L before).
-        CHECK(litres >= 66 && litres <= 76 && used > 35.0f && tank + static_cast<float>(litres) > used + 10.0f);
+        // v1.1.21: the 50% margin is only on the finish, not on the cooldown lap: 66 L (72 L from v0.45 on).
+        CHECK(litres >= 62 && litres <= 70 && used > 35.0f && tank + static_cast<float>(litres) > used + 10.0f);
     }
 
     // Every recorded race, from the first full lap on: need plus 20% covers what the car really used per lap later.
@@ -798,6 +875,8 @@ int main(int argc, char **argv)
     lapped_car_finishes_after_the_leader();
     recorded_lap_race();
     recorded_timed_race();
+    safety_margin_on_and_off();
+    gt_one_spielberg();
     litres_for_the_stop();
     recorded_rain_race();
     recorded_fuel_fix_race();

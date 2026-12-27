@@ -10,6 +10,8 @@ The mod reads the game's shared memory and, for the tyre and fuel choice and the
 running game (only in single-player sessions, only on game builds it knows or has checked). No game files or game code are in
 this repository, only addresses, byte checks and hashes. Not affiliated with Reiza Studios or ReShade.
 
+New in 1.1: Repairs ON / OFF with a repair box and a Repairs button (work in progress), a fuel-only option (tyre menu off, automatic fuel still on), a clearer fuel bar (safety margin shown and switchable, a "Min" line), a VR tab to place EasyPit in the headset, and a tidier menu with tab symbols. See `CHANGELOG.md`.
+
 AI-assisted.
 
 Licence: MIT (see `LICENSE`). ReShade (BSD 3-clause) and Dear ImGui (MIT) are fetched at build time and not part of this repository.

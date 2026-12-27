@@ -105,6 +105,16 @@ int pitmod::digits(int n)
     return d;
 }
 
+std::string pitmod::laps_text(int tenths)
+{
+    if (tenths == 0)
+        return "Checkered flag";
+    std::string out = std::to_string(tenths / 10);
+    if (tenths % 10 != 0)
+        out += "." + std::to_string(tenths % 10);
+    return out + (tenths == 10 ? " lap" : " laps");
+}
+
 pitmod::Ruler pitmod::Ruler::make(const Input &in)
 {
     Ruler r;
@@ -224,6 +234,7 @@ FuelBar::Event FuelBar::update(const FuelModel &model, const FuelModel::Sample &
         m_view = View{};
         m_view.arrived = s.fuel;
         m_frozen = false;
+        m_crew_litres = -1;
         e.type = Event::Type::stopped;
     }
     else if (!in_box && m_in_box)
@@ -251,7 +262,8 @@ void FuelBar::fill(const FuelModel &model, const FuelModel::Sample &s, float rai
 
     FuelModel::Outlook finish = model.outlook();
     // v0.45: the finish stays as it was when the car stopped (the first tick that knew it); only the zone follows the fuel.
-    if (m_frozen && finish.quality == m_finish.quality)
+    // Switching the safety margin in the box counts at once, as for the litres.
+    if (m_frozen && finish.quality == m_finish.quality && m_frozen_margin == model.settings().safety_margin)
     {
         finish.has_target = m_finish.has_target;
         finish.target_laps = m_finish.target_laps;
@@ -264,6 +276,7 @@ void FuelBar::fill(const FuelModel &model, const FuelModel::Sample &s, float rai
     else if (finish.has_target)
     {
         m_frozen = true;
+        m_frozen_margin = model.settings().safety_margin;
         m_finish = finish;
     }
     const float now = model.race_seconds();
@@ -282,12 +295,12 @@ void FuelBar::fill(const FuelModel &model, const FuelModel::Sample &s, float rai
     v.long_race = false;
 
     const FuelModel::Outlook &o = v.now;
-    // v0.45: the ruler is driving time, stretched by the finish's margin (see View::per_minute), so time and fuel meet at the flag.
-    const float stretch = 1.0f + (finish.has_target ? std::max(0.0f, finish.margin) : 0.0f);
-    v.per_minute = o.quality != FuelModel::Quality::none && o.lap_time > 0.0f ? o.per_lap / o.lap_time * 60.0f * stretch : 0.0f;
-    // v0.41: the flag sits exactly where the green starts for the finish: fuel past it reaches the flag (the margin included).
-    // v0.45: and its minute is the driving time to the real finish: the clock's time left and the rest of the lap(s) after 0:00, from
-    // where the car is now (the model's laps to go x the lap time). The white box comes after it: cooldown_laps more on the same scale,
+    // v0.45: the ruler is driving time (see View::per_minute), so time and fuel meet at the flag.
+    v.per_minute = o.quality != FuelModel::Quality::none && o.lap_time > 0.0f ? o.per_lap / o.lap_time * 60.0f : 0.0f;
+    // v1.1.21: the flag sits exactly at the fuel to the finish (the driver: stop there and the car runs out over the line); the margin is
+    // the small section after it, up to where the green starts.
+    // v0.45: its minute is the driving time to the real finish: the clock's time left and the rest of the lap(s) after 0:00, from
+    // where the car is now (the model's laps to go x the lap time). The white box comes after the margin: cooldown_laps more,
     // so it ends at "Back to pits", which is also what the stop asks for (FuelModel::kAskToBackToPits). Only when this tank reaches the
     // end of the last lap (short fuel has its own box).
     v.rain_minutes = show_rain && now >= 0.0f ? std::max(0.0f, rain_minute - now / 60.0f) : -1.0f;
@@ -295,7 +308,7 @@ void FuelBar::fill(const FuelModel &model, const FuelModel::Sample &s, float rai
     v.last_lap[0] = '\0';
     if (finish.has_target && v.per_minute > 0.0f)
     {
-        v.flag_at = finish.green_above;
+        v.flag_at = finish.needed;
         v.finish_minutes = v.flag_at / v.per_minute;
         // The race clock's 0:00 on the same ruler: you drive on after it until you cross the line (and the extra laps).
         const float clock = s.duration > 0.0f && s.time_left >= 0.0f ? s.time_left / 60.0f : -1.0f;
@@ -312,8 +325,13 @@ void FuelBar::fill(const FuelModel &model, const FuelModel::Sample &s, float rai
     }
     if (v.flag_at >= 0.0f && finish.needed < s.capacity)
     {
-        v.finish_box_from = v.flag_at;
-        v.finish_box_to = std::max(v.flag_at, model.back_to_pits(finish));
+        // Where the fuel stops: what the crew was told, else what a request now would ask for. Less than the margin: the box is gone.
+        const float stop = m_crew_litres >= 0.0f ? std::min(v.capacity, v.arrived + m_crew_litres) : model.back_to_pits(finish);
+        v.finish_box_to = std::max(v.flag_at, stop);
+        v.finish_box_from = std::clamp(finish.green_above, v.flag_at, v.finish_box_to);
+        // "Checkered flag": no white box, so a little more than the margin is still the margin.
+        if (model.settings().cooldown_laps <= 0.0f && finish.margin > 0.0f)
+            v.finish_box_from = v.finish_box_to;
     }
     v.no_estimate = v.safety_car = false;
     if (o.quality == FuelModel::Quality::none)
@@ -382,7 +400,9 @@ void FuelBar::fill(const FuelModel &model, const FuelModel::Sample &s, float rai
     case FuelModel::Zone::green:
     {
         const float extra = model.settings().cooldown_laps;
-        if (v.target_is_rain || extra <= 0.0f || v.fuel < o.needed + extra * o.per_lap - 0.05f)
+        if (estimate && !model.settings().safety_margin)     // no margin over a guess: never a promise
+            std::snprintf(v.note, sizeof(v.note), "Probably enough for %s", goal);
+        else if (v.target_is_rain || extra <= 0.0f || v.fuel < o.needed + extra * o.per_lap - 0.05f)
             std::snprintf(v.note, sizeof(v.note), "Enough for %s", goal);
         else if (extra == 1.0f)
             std::snprintf(v.note, sizeof(v.note), "Enough for %s and a cooldown lap", goal);
@@ -402,8 +422,9 @@ bool FuelBar::fill_short(const FuelModel &model)
 {
     View &v = m_view;
     FuelModel::Outlook &o = v.now;
-    // To the finish and the cooldown lap. The margin goes on what this stop needs, not on the whole race.
-    const float need = o.needed + model.settings().cooldown_laps * o.per_lap;
+    // To the finish and the cooldown lap. The margin goes on what this stop needs, not on the whole race (v1.1.21: nor on the cooldown lap).
+    const float cooldown = model.settings().cooldown_laps * o.per_lap;
+    const float need = o.needed + cooldown;
     const float margin = o.needed > 0.0f ? std::max(0.0f, o.green_above / o.needed - 1.0f) : 0.0f;
     if (!(need > v.capacity) || v.capacity <= 0.0f || o.per_lap <= 0.0f)
         return false;
@@ -424,7 +445,8 @@ bool FuelBar::fill_short(const FuelModel &model)
     }
     // Short fuel: k more stops with a full tank each, so this one needs only what is left over.
     const int k = static_cast<int>(std::ceil(need / v.capacity - 1e-4f)) - 1;
-    const float least = std::min(v.capacity, (need - static_cast<float>(k) * v.capacity) * (1.0f + margin));
+    const float left = need - static_cast<float>(k) * v.capacity;
+    const float least = std::min(v.capacity, left + std::max(0.0f, left - cooldown) * margin);
     v.more_stops = k;
     v.short_from = least;
     v.short_to = least + o.per_lap;
@@ -434,7 +456,7 @@ bool FuelBar::fill_short(const FuelModel &model)
     if (v.fuel >= least)
         std::snprintf(v.below, sizeof(v.below), "Next stop + %s%.1f laps", about, std::floor((v.fuel - least) / o.per_lap * 10.0f) / 10.0f);
     else
-        std::snprintf(v.below, sizeof(v.below), "%s%.1f laps short of the short-fuel box", about, std::ceil((least - v.fuel) / o.per_lap * 10.0f) / 10.0f);
+        std::snprintf(v.below, sizeof(v.below), "%s%.1f laps short of the minimum", about, std::ceil((least - v.fuel) / o.per_lap * 10.0f) / 10.0f);
     if (k == 1)
         std::snprintf(v.note, sizeof(v.note), "Short fuel: 1 more stop, full tank to the finish");
     else

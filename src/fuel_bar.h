@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "fuel_model.h"
@@ -25,9 +26,11 @@ namespace pitmod
             FuelModel::Outlook now;                      // for the fuel in the tank, against the target
             bool target_is_rain = false;
             float finish_at = -1, rain_at = -1;          // marker positions in litres, < 0 = no marker
-            float flag_at = -1;                          // v0.41: the flag, in litres: where the green starts (the fuel to the finish
-                                                         // with the margin), so fuel past it reaches the flag; < 0 = no flag
-            float finish_box_from = -1;                  // the white box, from the flag ...
+            float flag_at = -1;                          // the flag, in litres: v1.1.21: exactly the fuel to the finish, without the margin
+                                                         // (v0.41 to v1.1.20: with it); < 0 = no flag
+            // v1.1.21: from the flag to finish_box_from is the safety margin (its own section, none when they are equal), then the white
+            // box. finish_box_to is where the fuel stops by itself: what the crew was told, once that is known (set_crew_litres).
+            float finish_box_from = -1;                  // the white box, from the end of the margin (where the green starts) ...
             float finish_box_to = -1;                    // ... cooldown_laps more ("Back to pits"); < 0 = no box
             bool raining = false;                        // rain now, so there is no marker for it any more
             float rain_minute = -1;                      // race minute that goes with rain_at
@@ -42,17 +45,17 @@ namespace pitmod
             bool safety_car = false;                     // v0.36: ... because the only estimate comes from safety car laps and is not trusted
 
             // v0.29: the ruler and the markers in minutes of driving from the pit exit.
-            // v0.45: the ruler is your own driving time to the real finish, stretched by the finish's margin: one ruler minute is
-            // per_minute litres = the fuel for a minute x (1 + margin). So the flag (the end of the last lap, finish_minutes) lands exactly
-            // where the green starts, and "Back to pits" exactly cooldown_laps after it, on the same scale.
+            // v0.45: the ruler is your own driving time to the real finish. v1.1.21: one ruler minute is per_minute litres = the fuel for a
+            // minute (before, stretched by the margin), so the flag (the end of the last lap, finish_minutes) lands on the fuel to it.
             float per_minute = 0;                        // litres per ruler minute, 0 = not known (no ruler)
             float finish_minutes = -1;                   // minutes of driving to the real finish (flag_at on the ruler), < 0 = no flag
             float rain_minutes = -1;                     // minutes from now to the rain, < 0 = no cloud
             float clock_minutes = -1;                    // v0.45: minutes of driving until the race clock shows 0:00, < 0 = none (a lap race,
                                                          // or the clock has run out); from there to the flag is the last lap
             char last_lap[24] = "";                      // "last lap", "last 2 laps" (with extra laps after the clock): the part from 0:00 to the flag
-            // Short fuel: the finish takes more than this tank. The box is the least fuel for this stop, up to a lap more.
-            float short_from = -1, short_to = -1;        // litres, < 0 = no box
+            // Short fuel: the finish takes more than this tank. The least fuel for this stop so that no extra stop is needed, its margin
+            // included: a dotted line with "Min" (v1.1.21; before, a dotted box up to short_to, a lap more, which is not drawn any more).
+            float short_from = -1, short_to = -1;        // litres, < 0 = no line
             int more_stops = 0;                          // stops after this one, with a full tank each
             bool long_race = false;                      // the finish is more than kReachTanks tanks away: fill up
             float stop_s = -1;                           // pit stop time, from the jacks to the release; < 0 = not shown
@@ -66,7 +69,7 @@ namespace pitmod
             bool shows_fuel_stopped() const { return fuel_stopped && !repairing && hint[0] != '\0'; }   // REPAIRING replaces it
         };
 
-        static constexpr float kReachTanks = 3.0f;       // the short-fuel box only when the finish is at most this many tanks away
+        static constexpr float kReachTanks = 3.0f;       // the short-fuel line only when the finish is at most this many tanks away
         static constexpr float kSplashLaps = 3.0f;       // the last stop needs at most this many laps of fuel: "Splash and dash"
 
         struct Event
@@ -80,6 +83,10 @@ namespace pitmod
         // v0.48.0, after set_hint: box = REPAIRING is shown, seconds < 0 = the repair phase has not begun (no counter), pressed = blink,
         // message = "Repair not finished, the crew finishes" instead of the counter.
         void set_repair(bool box, float seconds, bool pressed, bool message);
+        // v1.1.21, before update: the litres the crew puts in at this stop, if the mod asked for them; < 0 = not known (kept until the
+        // next stop). They were worked out at the pit request, so by the time the car stops the need can be a few litres less: the white
+        // box then ends where the fuel really stops, not where a new request would.
+        void set_crew_litres(float litres) { m_crew_litres = litres >= 0.0f ? litres : m_crew_litres; }
         void set_stop_time(float seconds) { m_view.stop_s = seconds; }
         void hide() { *this = FuelBar{}; }
         const View &view() const { return m_view; }
@@ -93,7 +100,9 @@ namespace pitmod
         // v0.45: the finish as it was when the car stopped, so the flag, the green and the white box stay put during the stop (the
         // leader crossing the line would move them a whole lap). Only the fuel in the tank moves; the clock's 0:00 moves smoothly.
         bool m_frozen = false;
+        bool m_frozen_margin = true;                     // the safety margin setting when it was frozen
         FuelModel::Outlook m_finish;
+        float m_crew_litres = -1;
         uint64_t m_left_at = 0;
     };
 
@@ -162,4 +171,5 @@ namespace pitmod
     };
 
     int digits(int n);
+    std::string laps_text(int tenths);         // 10: "1 lap", 15: "1.5 laps", 0: "Checkered flag"
 }

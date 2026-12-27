@@ -22,6 +22,7 @@
 #include "damage_log.h"
 #endif
 #include "other_crews.h"
+#include "repair_control.h"
 
 namespace pitmod::crew_log
 {
@@ -67,6 +68,7 @@ namespace pitmod::crew_log
             uint64_t fuel_ms = 0;
             float lift = 0;
             bool done = false;
+            float fuel_told = -1;                   // v1.1.21: the litres the game told the crew to put in (#0), -1 = not asked yet
         };
         Facts facts();
 
@@ -138,6 +140,12 @@ namespace pitmod::crew_log
     };
     StopFacts stop_facts();                         // with what the mod did itself
     std::string button_text(const ButtonState &s);  // the line under the fuel bar
+
+    // v1.1.0, repair control (repair_control.h): from the monitor, every tick. allowed: repair::not_here() is "" right now. The permission runs
+    // out kRepairMs after the last call, then the game decides. Only the player's own crew, only #4 and #14, only a yes into a no.
+    constexpr uint64_t kRepairMs = 2000;
+    void set_repair_control(uint64_t now_ms, const repair::Settings &s, bool allowed);
+    bool take_repair_stop(repair::Stop *s);         // what was decided since the last take; false = nothing
 
     // The crews of the computer's cars (other_crews.h): off by default, only listens. Their calls are passed on before anything is noted.
     void listen_to_others(bool on);

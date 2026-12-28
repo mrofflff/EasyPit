@@ -1,8 +1,10 @@
 // EasyPit: "Your buttons" in the tab "Controls", drawn like our menu in the game: the cross of boxes for Up, Down, Left and Right
-// in the same places, and a box for the pit button. Each box shows its buttons (two places: the second with the small "+"), lights up
-// while one of them (or the D-pad that way) is pressed, and a click on it picks another button.
+// in the same places, and a box for the pit button. Each box shows its buttons (two places: the second with the small "+"; below them the D-pad
+// if it is there besides two others), lights up while one of them is pressed, and a click on it picks another button.
 // Only draws and tells what was clicked. Pictures of it, and clicks on them: tools/preview.cpp.
 #pragma once
+
+#include <imgui.h>
 
 #include <array>
 #include <string>
@@ -16,10 +18,10 @@ namespace pitmod::binds_draw
     {
         std::array<std::string, kSlots> button;              // "Btn 36", "Cross Up (5)"; "" = none
         std::string note;                                    // the device, or "not connected"; "" = nothing
-        bool connected = true;
-        bool lit = false;                                    // pressed now
+        std::array<bool, kSlots> gone{};                     // its device is not connected
+        std::array<bool, kSlots> lit{};                      // pressed now
         int waiting = -1;                                    // the place that waits for the driver's button, -1 = none
-        std::string also;                                    // "+ D-pad Up": what moves it without any setup
+        std::string also;                                    // a word on what it does
     };
     struct View
     {
@@ -42,5 +44,12 @@ namespace pitmod::binds_draw
     };
     // In the window that is open now. max_width > 0: the boxes get narrower to fit (down to 70%), the text keeps its size.
     Out draw(const View &view, float max_width = 0.0f);
+    void steps();                                            // the top of the page: "Set your buttons", and how, for the first time
+    // Around the whole page: keys do not move or click anything in it after a click in it. ReShade's own menu stays as it is.
+    void begin_page();
+    void end_page();
+    // The name of a button; Cross, Circle, Square and Triangle of a PlayStation controller with their symbol, also in "B / Circle".
+    // Wider than max_width (0: no limit): the symbol alone. Returns how wide it is.
+    float draw_name(ImDrawList *dl, ImVec2 left_top, ImU32 ink, const std::string &name, float max_width = 0.0f);
     float natural_width();                                   // its width without max_width
 }

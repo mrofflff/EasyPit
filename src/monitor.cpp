@@ -35,6 +35,7 @@
 #include "log.h"
 #include "names.h"
 #include "session_guard.h"
+#include "shm_note.h"
 #include "shm_reader.h"
 #include "tyre_menu.h"
 #include "tyre_menu_draw.h"
@@ -166,9 +167,8 @@ namespace
         pitmod::repair::Settings repair;     // v1.1.0, Damage tab: repairs ON / OFF (default), or by custom limits (repair_control.h)
         bool repair_box_always = false;      // v1.1.18: the repair box stays on the screen while driving, not only for a stop (ini RepairBoxAlways)
         int repair_box_show = pitmod::repair::kShowAlways;   // v1.1.18, with Always: the stop of the slider "Show for" (ini RepairBoxShowFor, seconds, 0 = always)
-        unsigned int pit_button = 0x2000;    // its bit in mJoyPad0
-        bool wheel_input = true;             // the buttons in g_binds move our menu and are the pit button
-        bool hide_wheel_buttons = true;      // the game does not see the wheel buttons that move our menu while it is open
+        bool wheel_input = true;             // the buttons in g_binds count; off: only the D-pad moves our menu
+        bool hide_wheel_buttons = true;      // the game does not see the buttons and keys that move our menu while it is open
         unsigned int menu_bottom_px = pitmod::tyre_menu_draw::kBottomPx;      // the same for the tyre menu
         bool vr_panel = false;               // the bar, the menu and the repair box in the headset (EasyPitVR.dll), off by default
         pitmod::vr_draw::State vr;           // v1.1.11, VR tab: where each of them is in the headset, and the grid of its pictures
@@ -252,6 +252,7 @@ namespace
     }
 
     Watched g_prev;
+    pitmod::ShmNote g_shm_note;
     pitmod::ShmReader::Status g_prev_status = pitmod::ShmReader::Status::no_map;
 
     // Step 3: wheel D-pad presses from mDPad; the test panel shows every press.
@@ -330,7 +331,7 @@ namespace
     // To learn which button the player has for something in the game: what is held at the moment the game reacts. Only a log line.
     void log_held(const ams2::SharedMemory &sm, const char *what)
     {
-        if ((g_settings.wheel_input || g_settings.log_presses) && g_guard.active() && !pitmod::input_probe::failed())
+        if (g_guard.active())
             pitmod::log::line("Input: %s, mJoyPad0 0x%X, mDPad 0x%X, held: %s", what, sm.mJoyPad0, sm.mDPad, pitmod::input_probe::held_line(GetTickCount64()).c_str());
     }
 
@@ -856,23 +857,26 @@ namespace
         }
     }
 
-    // What the wheels and button boxes say in this frame.
+    // What the wheels, gamepads, button boxes and our keys say in this frame.
     struct WheelNow
     {
         uint32_t menu = 0;                   // dpad_input.h bits
-        pitmod::PitPress::Wheel pit;
-        std::vector<pitmod::dpad_hook::WheelMask> masks;   // what moves our menu, for the game not to see
+        std::string pit;                     // not empty: a pit button was pressed, on this
+        pitmod::dpad_hook::Masks masks;      // what moves our menu, for the game not to see
     };
     WheelNow g_wheel;
+    ULONGLONG g_standing_since = 0;          // in the pit box, 0 = not
 
-    // Which buttons do what: ReShade.ini Bind_Up, Bind_Down, Bind_Left, Bind_Right, Bind_Pit = 346E:0005/5 - (two places).
-    pitmod::Binds g_binds = pitmod::Binds::defaults();
+    // Which buttons do what: ReShade.ini Buttons_Up, ... = 346E:0005/5 PAD/Up (wheel_layout.h).
+    pitmod::Binds g_binds = pitmod::Binds::starting();
     pitmod::BindPicker g_picker;
     std::string g_binds_done;                // what was saved last, for the tab
     std::string g_binds_warn;                // a button that moved from another box, in yellow below it
     int g_pick_slot = 0;                     // the place the picker fills
     int g_wizard = -1;                       // "Set up my buttons": the action asked for now, -1 = not running
     ULONGLONG g_step_at = 0;                 // when its step began: a double click on "Set up my buttons" must not skip it
+    // v1.1.24: Buttons_Up, ... The Bind_ keys of v1.1 and older are read once and still written with what those versions can read, so that they
+    // keep their buttons. If a Bind_ key is not what we wrote, an older version changed it, and it counts again.
     // v0.42.0: Move right / Move left were Next / Previous. The old keys are read when the new ones are not there yet, and still written
     // (the same buttons), so that an older version of the mod keeps them.
     constexpr const char *kBindKeys[pitmod::kActions] = {"Bind_Up", "Bind_Down", "Bind_Left", "Bind_Right", "Bind_Pit", "Bind_Confirm", "Bind_MoveRight",
@@ -881,6 +885,7 @@ namespace
     {
         return action == pitmod::kMoveRightAction ? "Bind_Next" : action == pitmod::kMoveLeftAction ? "Bind_Previous" : nullptr;
     }
+    std::string bind_key(int action) { return std::string("Buttons_") + (kBindKeys[action] + 5); }
     static_assert(pitmod::kDamageAction == pitmod::kBoxAction + pitmod::kMaxBoxes && pitmod::kActions == pitmod::kDamageAction + 1, "a button for each box of the own tyre layout");
     std::array<uint32_t, pitmod::kActions> g_wheel_actions{};   // Confirm, Move right, Move left, box presses not yet given to the menu
     ULONGLONG g_layout_seen = 0;             // when the box editor of the own tyre layout was last drawn (it picks buttons too)
@@ -910,27 +915,33 @@ namespace
         for (int a = 0; a < pitmod::kActions; ++a)
             if (a < pitmod::kWizardActions || g_binds.text(a) != "- -")    // the new ones only when they have a button
                 all += std::string(a == 0 ? "" : ", ") + pitmod::kActionNames[a] + " " + g_binds.text(a);
-        pitmod::log::line("Wheel: buttons %s: %s (ReShade.ini Bind_)", what, all.c_str());
+        pitmod::log::line("Wheel: buttons %s: %s (ReShade.ini Buttons_)", what, all.c_str());
     }
 
     void load_binds()
     {
-        for (int a = 0; a < pitmod::kActions; ++a)
-        {
+        const auto read = [](const std::string &key, std::string *out) {
             char text[128] = {};
             size_t size = sizeof(text) - 1;
-            const char *key = kBindKeys[a];
-            bool found = reshade::get_config_value(nullptr, kSection, key, text, &size);
-            if (!found && old_bind_key(a) != nullptr)
-            {
-                key = old_bind_key(a);
-                size = sizeof(text) - 1;
-                found = reshade::get_config_value(nullptr, kSection, key, text, &size);
-            }
-            if (found && text[0] != '\0' && !g_binds.set_text(a, text))
-                pitmod::log::line("Wheel: ReShade.ini %s \"%s\" is not used, it should look like \"346E:0005/5 -\"", key, text);
+            if (!reshade::get_config_value(nullptr, kSection, key.c_str(), text, &size) || text[0] == '\0')
+                return false;
+            *out = text;
+            return true;
+        };
+        pitmod::Binds now, before;                           // before: what the older versions have
+        std::array<bool, pitmod::kActions> is_new{}, is_old{};
+        bool any = false;
+        for (int a = 0; a < pitmod::kActions; ++a)
+        {
+            const auto i = static_cast<size_t>(a);
+            std::string text;
+            if (read(bind_key(a), &text) && !(is_new[i] = now.set_text(a, text)))
+                pitmod::log::line("Wheel: ReShade.ini %s \"%s\" is not used, it should look like \"346E:0005/5 PAD/Up\"", bind_key(a).c_str(), text.c_str());
+            if ((read(kBindKeys[a], &text) || (old_bind_key(a) != nullptr && read(old_bind_key(a), &text))) && !(is_old[i] = before.set_text(a, text)))
+                pitmod::log::line("Wheel: ReShade.ini %s \"%s\" is not used, it should look like \"346E:0005/5 -\"", kBindKeys[a], text.c_str());
+            any = any || is_new[i] || is_old[i];
         }
-        g_binds.drop_doubles();
+        g_binds = any ? pitmod::Binds::merged(now, is_new, before, is_old) : pitmod::Binds::starting();
         log_binds("are");
         // v0.46.2: the last set with a pit button, for "Reset buttons".
         char last[512] = {};
@@ -968,22 +979,31 @@ namespace
             remember_binds();
         for (int a = 0; a < pitmod::kActions; ++a)
         {
-            reshade::set_config_value(nullptr, kSection, kBindKeys[a], g_binds.text(a).c_str());
+            reshade::set_config_value(nullptr, kSection, bind_key(a).c_str(), g_binds.text(a).c_str());
+            reshade::set_config_value(nullptr, kSection, kBindKeys[a], g_binds.old_text(a).c_str());
             if (old_bind_key(a) != nullptr)
-                reshade::set_config_value(nullptr, kSection, old_bind_key(a), g_binds.text(a).c_str());
+                reshade::set_config_value(nullptr, kSection, old_bind_key(a), g_binds.old_text(a).c_str());
         }
         log_binds(what);
+    }
+
+    std::string label_of(const pitmod::Bind &b)
+    {
+        return pitmod::button_label(b, pitmod::input_probe::view().names, b.device == pitmod::kKeyDevice ? pitmod::input_probe::key_letter(b.button) : 0);
     }
 
     std::string saved_line(int action, int slot)
     {
         const pitmod::Bind &b = g_binds.slot[static_cast<size_t>(action)][static_cast<size_t>(slot)];
-        return std::string(pitmod::kActionNames[action]) + (slot == 1 ? " (second)" : "") + " = " +
-            (b.button == 0 ? std::string("none") : "Button " + std::to_string(b.button));
+        const bool plain = b.device != pitmod::kPadDevice && b.device != pitmod::kKeyDevice && b.button <= pitmod::kMaxButtons;
+        return std::string(pitmod::kActionNames[action]) + (slot == 1 ? " (second)" : slot == 2 ? " (third)" : "") + " = " +
+            (b.button == 0 ? std::string("none") : plain ? "Button " + std::to_string(b.button) : label_of(b));
     }
 
     void start_pick(int action, int slot, ULONGLONG now)
     {
+        if (g_binds.slot[static_cast<size_t>(action)][0].button == 0)
+            slot = 0;                                        // no second button before the first
         g_picker.start(action, slot, now);
         g_pick_slot = slot;
         g_step_at = now;
@@ -1007,24 +1027,10 @@ namespace
         PITMOD_DLOG("Wheel: \"Set up my buttons\" done");
     }
 
-    // The button the driver presses after a click on a box in the tab "Controls".
-    void update_picker(ULONGLONG now, bool looking)
+    // After a button, a key or nothing came for the box that waited. before, asked: the picker's state and message until then.
+    void after_pick(pitmod::BindPicker::State before, const std::string &asked, bool changed, ULONGLONG now)
     {
         using State = pitmod::BindPicker::State;
-        const pitmod::input_probe::View &view = pitmod::input_probe::view();
-        if (!looking || g_guard.multiplayer_latched())
-        {
-            g_picker.cancel();                               // the tab was closed
-            g_wizard = -1;
-        }
-        std::vector<pitmod::BindPicker::Device> devices;
-        if (view.looked && now < view.at + 500)
-            for (const pitmod::input_probe::Pad &p : view.pads)
-                if (p.ok)
-                    devices.push_back({pitmod::device_id(p.vid, p.pid), &p.track});
-        const State before = g_picker.state();
-        const std::string asked = g_picker.message();
-        const bool changed = g_picker.update(now, devices, &g_binds);
         if (changed)
         {
             save_binds("changed to");
@@ -1033,7 +1039,7 @@ namespace
                 // v0.43.0: with a Confirm button, Confirm picks; a second press of the same button is not needed.
                 g_settings.double_press = false;
                 reshade::set_config_value(nullptr, kSection, "DoublePress", g_settings.double_press);
-                g_binds_note = "Double press is now off, because you set a Confirm button: Confirm picks the lit tyre, a D-pad press picks at once.";
+                g_binds_note = "Double press is now off, because you set a Confirm button: Confirm picks the lit tyre, a direction picks at once.";
                 pitmod::log::line("Double press to confirm disabled: a Confirm button was set");
             }
         }
@@ -1050,7 +1056,9 @@ namespace
         {
             if (changed)
             {
-                g_binds_done = "Saved: " + saved_line(g_picker.action(), g_pick_slot) + ".";
+                int action = g_picker.action(), at = g_pick_slot;
+                g_binds.find(g_picker.found(), &action, &at);
+                g_binds_done = "Saved: " + saved_line(action, at) + ".";
                 if (g_wizard < 0 || !g_picker.note().empty())   // in "Set up my buttons" the last move stays in view
                     g_binds_warn = g_picker.note();
             }
@@ -1071,63 +1079,198 @@ namespace
         }
     }
 
+    // The button the driver presses after a click on a box in the tab "Controls".
+    void update_picker(ULONGLONG now, bool looking)
+    {
+        const pitmod::input_probe::View &view = pitmod::input_probe::view();
+        if (!looking || g_guard.multiplayer_latched())
+        {
+            g_picker.cancel();                               // the tab was closed
+            g_wizard = -1;
+        }
+        std::vector<pitmod::BindPicker::Device> devices;
+        if (view.looked && now < view.at + 500)
+        {
+            for (const pitmod::input_probe::Pad &p : view.pads)
+                if (p.ok && p.kind == pitmod::PadKind::other)
+                    devices.push_back({pitmod::device_id(p.vid, p.pid), &p.track, p.pedals});
+            if (view.gamepad.ok)
+                devices.push_back({pitmod::kPadDevice, &view.gamepad.track});
+        }
+        const pitmod::BindPicker::State before = g_picker.state();
+        const std::string asked = g_picker.message();
+        const bool changed = g_picker.update(now, devices, &g_binds);
+        after_pick(before, asked, changed, now);
+    }
+
+    // The same with a key. ReShade's own menu is open then and has the keyboard, so ReShade says what was pressed (nothing is kept or logged
+    // but the key that was picked). Esc cancels.
+    ULONGLONG g_key_at = 0;                  // a key was taken: Space or Enter must not also click the box
+    void pick_key(reshade::api::effect_runtime *runtime)
+    {
+        if (runtime == nullptr || g_picker.state() != pitmod::BindPicker::State::waiting)
+            return;
+        const ULONGLONG now = GetTickCount64();
+        if (runtime->is_key_pressed(VK_ESCAPE))
+        {
+            g_picker.cancel();
+            g_wizard = -1;
+            g_binds_done = "Nothing changed.";
+            return;
+        }
+        for (int vk = 1; vk < 255; ++vk)
+        {
+            if (!pitmod::key_usable(vk) || !runtime->is_key_pressed(static_cast<uint32_t>(vk)))
+                continue;
+            const auto is_overlay_key = [vk](reshade::api::effect_runtime *from, int otherwise) {
+                char text[64] = {};
+                size_t size = sizeof(text) - 1;
+                const int key = reshade::get_config_value(from, "INPUT", "KeyOverlay", text, &size) ? std::atoi(text) : otherwise;
+                return key == vk;
+            };
+            const bool refused = is_overlay_key(nullptr, VK_HOME) || is_overlay_key(runtime, 0);
+            const pitmod::BindPicker::State before = g_picker.state();
+            const std::string asked = g_picker.message();
+            const bool changed = g_picker.press_key(vk, refused ? "That key opens this menu. Press another one." : nullptr, &g_binds);
+            g_key_at = now;
+            after_pick(before, asked, changed, now);
+            return;
+        }
+    }
+    // The picked keys that are down while our tab is open (its boxes light up). ReShade has the keyboard then. No other key is asked for.
+    std::vector<int> g_keys_down;
+    void look_at_keys(reshade::api::effect_runtime *runtime)
+    {
+        g_keys_down.clear();
+        if (runtime == nullptr)
+            return;
+        for (const auto &places : g_binds.slot)
+            for (const pitmod::Bind &b : places)
+                if (b.button != 0 && b.device == pitmod::kKeyDevice && runtime->is_key_down(static_cast<uint32_t>(b.button)))
+                    g_keys_down.push_back(b.button);
+    }
+    bool key_just_taken(ULONGLONG now) { return g_key_at != 0 && now < g_key_at + 300; }
+
+    // Which buttons of the game's own devices move our menu, or are the Repairs button (hidden while its own box is shown); never the pit
+    // button. The box buttons only while the own layout is on.
+    pitmod::dpad_hook::Masks masks_of(const pitmod::Binds &binds, const pitmod::input_probe::View &view)
+    {
+        using pitmod::PadKind;
+        const auto each = [](const pitmod::DeviceButtons &b, auto &&use) {
+            for (size_t a = 0; a < pitmod::kActions; ++a)
+                if (a != pitmod::kPitAction && (a < pitmod::kBoxAction || a == pitmod::kDamageAction || g_settings.custom_layout))
+                    for (const int n : b[a])
+                        if (n != 0)
+                            use(n, a == pitmod::kDamageAction);
+        };
+        pitmod::dpad_hook::Masks out;
+        out.pad = out.other_hats = 0;
+        const pitmod::DeviceButtons pad = binds.on(pitmod::kPadDevice);
+        each(pad, [&](int n, bool damage) {
+            (damage ? out.pad_damage : out.pad) |= pitmod::xinput_bit(n);
+            if (n >= pitmod::kHatCode && !damage)
+                out.other_hats |= 1u << (n - pitmod::kHatCode);
+        });
+        each(binds.on(pitmod::kKeyDevice), [&](int vk, bool damage) {
+            for (const int k : pitmod::input_probe::game_key_numbers(vk))
+                (damage ? out.keys_damage : out.keys)[static_cast<size_t>(k)] = true;
+        });
+        for (const pitmod::input_probe::Pad &p : view.pads)
+        {
+            const uint32_t id = pitmod::device_id(p.vid, p.pid);
+            if (std::any_of(out.wheels.begin(), out.wheels.end(), [&](const auto &w) { return w.device == id; }))
+                continue;
+            pitmod::dpad_hook::WheelMask m{id};
+            m.hats = 0;
+            size_t k = 0;
+            each(p.kind == PadKind::other ? binds.on(id) : pad, [&](int n, bool damage) {
+                if (n >= pitmod::kHatCode)
+                {
+                    (damage ? m.hats_damage : m.hats) |= 1u << (n - pitmod::kHatCode);
+                    return;
+                }
+                // What it is in DirectInput: an XInput controller has its first ten in our order.
+                const int button = p.kind == PadKind::playstation ? pitmod::playstation_button(n) : p.kind == PadKind::xinput && n > pitmod::kPadRS ? 0 : n;
+                if (button == 0 || button > pitmod::kMaxButtons || k >= m.buttons.size())     // a pedal stays the game's too
+                    return;
+                if (damage)
+                    m.damage |= 1u << k;
+                m.buttons[k++] = button;
+            });
+            out.wheels.push_back(m);
+        }
+        return out;
+    }
+
     void update_wheel(ULONGLONG now)
     {
         namespace ip = pitmod::input_probe;
         static std::map<std::pair<uint32_t, int>, pitmod::WheelButtons> buttons;   // device and which of its kind
+        static const pitmod::Binds only_dpad = pitmod::Binds::starting();
         g_wheel = {};
-        if (!g_settings.wheel_input || !g_guard.active() || ip::failed())
+        if (!g_guard.active())
             return;
         const ip::View &view = ip::view();
-        const bool fresh = view.looked && now < view.at + 500;
-        g_wheel.pit.connected = !view.looked;                // not known yet
-        g_wheel.pit.readable = fresh;
-        std::map<uint32_t, int> same;
         for (const ip::Pad &p : view.pads)
         {
             const uint32_t id = pitmod::device_id(p.vid, p.pid);
-            const int nth = same[id]++;
-            const pitmod::DeviceButtons b = g_binds.on(id);
-            if (pitmod::is_controller(id) || (!g_binds.uses(id) && !pitmod::is_known_wheel(id)))
-                continue;
-            g_wheel.pit.connected = true;
-            if (nth == 0)
-            {
-                // Every button our menu uses and Repairs (marked: hidden while its own box is shown), not the pit button. The box buttons only while the own layout is on.
-                pitmod::dpad_hook::WheelMask m{id};
-                size_t k = 0;
-                for (size_t a = 0; a < pitmod::kActions; ++a)
-                    if (a != pitmod::kPitAction && (a < pitmod::kBoxAction || a == pitmod::kDamageAction || g_settings.custom_layout))
-                        for (const int n : b[a])
-                            if (n != 0 && k < m.buttons.size())
-                            {
-                                if (a == pitmod::kDamageAction)
-                                    m.damage |= 1u << k;
-                                m.buttons[k++] = n;
-                            }
-                g_wheel.masks.push_back(m);
-            }
-            if (!fresh || !p.ok)
-            {
-                g_wheel.pit.readable = false;
-                continue;
-            }
-            const pitmod::WheelButtons::Out o = buttons[{id, nth}].update(p.track, b);
+            g_last_binds.adopt(id, p.kind);
+            if (g_binds.adopt(id, p.kind))
+                save_binds("of a gamepad from an older version, now");
+        }
+        const pitmod::Binds &binds = g_settings.wheel_input ? g_binds : only_dpad;
+        g_wheel.masks = masks_of(binds, view);
+        if (!view.looked || now >= view.at + 500)
+            return;
+        using LetGo = std::array<uint64_t, pitmod::kAxisCodes>;
+        const auto look = [&](uint32_t id, int nth, const pitmod::InputTrack &track, const std::string &name, const LetGo &let_go_at = {}) {
+            const auto pedal = [id](int code) { return id != pitmod::kPadDevice && id != pitmod::kKeyDevice && pitmod::is_axis_code(code); };
+            const pitmod::WheelButtons::Out o = buttons[{id, nth}].update(track, binds.on(id));
+            if (g_picker.blocks())
+                return;
             g_wheel.menu |= o.menu;
-            g_wheel.pit.pit = g_wheel.pit.pit || o.pit;
-            if (!g_picker.blocks())
-                for (size_t a = pitmod::kConfirmAction; a < pitmod::kActions; ++a)
-                    g_wheel_actions[a] += o.count[a];
-            const pitmod::InputState gone = p.track.let_go(now);
-            for (size_t i = 0; i < 32; ++i)                  // bit 0 of mJoyPad0 is button 1
-                if ((g_settings.pit_button >> i & 1) != 0 && (p.track.state().buttons[i] || gone.buttons[i]))
-                    g_wheel.pit.same_button = true;
-        }
-        if (g_picker.blocks())
+            if (o.pit && (!pedal(o.pit_code) || pitmod::pedal_counts(g_standing_since, let_go_at[static_cast<size_t>(o.pit_code - pitmod::kAxisCode)])))
+                g_wheel.pit = pitmod::pressed_on(name);
+            for (size_t a = pitmod::kConfirmAction; a < pitmod::kActions; ++a)
+                g_wheel_actions[a] += o.count[a];
+        };
+        std::map<uint32_t, int> same;
+        for (const ip::Pad &p : view.pads)
+            if (const uint32_t id = pitmod::device_id(p.vid, p.pid); p.kind == pitmod::PadKind::other)
+                if (const int nth = same[id]++; p.ok)
+                    look(id, nth, p.track, p.name, p.let_go_at);
+        if (view.gamepad.ok)
+            look(pitmod::kPadDevice, 0, view.gamepad.track, "gamepad");
+        look(pitmod::kKeyDevice, 0, view.keys, "keyboard");
+    }
+
+    // ReShade's own menu has the keyboard while it is open: our keys rest then. Also counted as open while our tab is drawn.
+    std::mutex g_overlay_lock;
+    std::vector<const void *> g_overlays;    // the runtimes with an open menu, under g_overlay_lock
+    ULONGLONG g_tab_seen = 0;
+
+    void update_keys(ULONGLONG now)
+    {
+        bool open = g_tab_seen != 0 && now < g_tab_seen + 500;
         {
-            g_wheel.menu = 0;
-            g_wheel.pit = {true, true, false, true};         // also not if the game says the gamepad's button was pressed
+            const std::lock_guard<std::mutex> lock(g_overlay_lock);
+            open = open || !g_overlays.empty();
         }
+        std::vector<int> keys;
+        if (g_settings.wheel_input && g_guard.active())
+            for (const auto &places : g_binds.slot)
+                for (const pitmod::Bind &b : places)
+                    if (b.button != 0 && b.device == pitmod::kKeyDevice)
+                        keys.push_back(b.button);
+        pitmod::input_probe::set_keys(keys, !open);
+
+        // The picked pedals; all of them only while one is being picked for the pit button.
+        std::vector<std::pair<uint32_t, int>> pedals;
+        if (g_settings.wheel_input)
+            for (const pitmod::Bind &b : g_binds.slot[pitmod::kPitAction])
+                if (b.device != pitmod::kPadDevice && b.device != pitmod::kKeyDevice && pitmod::is_axis_code(b.button))
+                    pedals.push_back({b.device, b.button});
+        pitmod::input_probe::set_pedals(pedals, g_picker.state() == pitmod::BindPicker::State::waiting && g_picker.action() == pitmod::kPitAction);
     }
 
     // The tab "Controls": which devices there are and what is pressed on them. Read only.
@@ -1140,8 +1283,9 @@ namespace
         const bool looking = (g_controls_seen != 0 && now < g_controls_seen + 500) || (g_layout_seen != 0 && now < g_layout_seen + 500);
         if (g_guard.multiplayer_latched())
             ip::stop(0);
-        else if ((g_settings.wheel_input && g_guard.active()) || g_settings.log_presses || looking)
+        else if (g_guard.active() || g_settings.log_presses || looking)
             ip::want(now, g_settings.log_presses);
+        update_keys(now);
         update_picker(now, looking);
         update_wheel(now);
     }
@@ -1150,76 +1294,78 @@ namespace
     pitmod::binds_draw::View binds_view(ULONGLONG now)
     {
         namespace ip = pitmod::input_probe;
-        static std::array<ULONGLONG, pitmod::kActions> lit_at{};             // a short press stays visible for a moment
+        static std::array<std::array<ULONGLONG, pitmod::kSlots>, pitmod::kActions> lit_at{};   // a short press stays visible for a moment
         static std::string pressed;
         static ULONGLONG pressed_at = 0;
-        static constexpr uint32_t bits[4] = {pitmod::kDPadBitUp, pitmod::kDPadBitDown, pitmod::kDPadBitLeft, pitmod::kDPadBitRight};
-        static constexpr const char *hat_names[4] = {"D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right"};
         const ip::View &view = ip::view();
         const bool fresh = view.looked && now < view.at + 500;
-        pitmod::binds_draw::View out;
+        std::vector<uint32_t> devices;
         for (const ip::Pad &p : view.pads)
-        {
-            if (!fresh || !p.ok)
-                continue;
-            const pitmod::InputState &s = p.track.state();
-            const uint32_t id = pitmod::device_id(p.vid, p.pid);
+            devices.push_back(pitmod::device_id(p.vid, p.pid));
+        pitmod::binds_draw::View out;
+        const auto look = [&](uint32_t id, const pitmod::InputTrack &track, uint32_t pedals) {
+            const pitmod::InputState &s = track.state();
             const pitmod::DeviceButtons mine = g_binds.on(id);
             for (size_t a = 0; a < pitmod::kActions; ++a)
-                for (const int b : mine[a])
-                    if (b != 0 && s.buttons[static_cast<size_t>(b - 1)])
-                        lit_at[a] = now;
-            for (const uint32_t hat : s.hats)
-                for (size_t a = 0; a < 4; ++a)
-                    if ((hat & bits[a]) != 0)
-                    {
-                        lit_at[a] = now;                     // a real D-pad always moves our menu
-                        pressed = hat_names[a];
-                        pressed_at = now;
-                    }
-            for (int b = 1; b <= pitmod::kMaxButtons; ++b)
-                if (s.buttons[static_cast<size_t>(b - 1)])
+                for (size_t i = 0; i < pitmod::kSlots; ++i)
+                    if (mine[a][i] != 0 && s.down(mine[a][i]))
+                        lit_at[a][i] = now;
+            for (int b = 1; b <= pitmod::kMaxCodes; ++b)
+                if (s.down(b) && (!pitmod::is_axis_code(b) || (pedals >> (b - pitmod::kAxisCode) & 1) != 0))
                 {
-                    pressed = pitmod::button_label({id, b});
+                    const bool dpad = b >= pitmod::kHatCode && b < pitmod::kHatCode + 4;
+                    pressed = label_of({dpad ? pitmod::kPadDevice : id, b});
                     pressed_at = now;
                     break;
                 }
+        };
+        for (const ip::Pad &p : view.pads)
+            if (fresh && p.ok && p.kind == pitmod::PadKind::other)
+                look(pitmod::device_id(p.vid, p.pid), p.track, p.pedals);
+        if (fresh && view.gamepad.ok)
+            look(pitmod::kPadDevice, view.gamepad.track, 0);
+        for (const int vk : g_keys_down)
+        {
+            for (size_t a = 0; a < pitmod::kActions; ++a)
+                for (size_t i = 0; i < pitmod::kSlots; ++i)
+                    if (g_binds.slot[a][i] == pitmod::Bind{pitmod::kKeyDevice, vk})
+                        lit_at[a][i] = now;
+            pressed = label_of({pitmod::kKeyDevice, vk});
+            pressed_at = now;
         }
         if (pressed_at != 0 && now < pressed_at + 250)
             out.pressed = pressed;
         for (int a = 0; a < pitmod::kActions; ++a)
         {
             pitmod::binds_draw::Box &box = out.box[static_cast<size_t>(a)];
-            box.lit = lit_at[static_cast<size_t>(a)] != 0 && now < lit_at[static_cast<size_t>(a)] + 250;
+            for (size_t i = 0; i < pitmod::kSlots; ++i)
+                box.lit[i] = lit_at[static_cast<size_t>(a)][i] != 0 && now < lit_at[static_cast<size_t>(a)][i] + 250;
             if (g_picker.state() == pitmod::BindPicker::State::waiting)
                 for (int i = 0; i < pitmod::kSlots; ++i)
                     if (g_picker.is(a, i))
                         box.waiting = i;
-            if (a < 4)
-                box.also = std::string("+ ") + hat_names[a];
-            else if (a == pitmod::kConfirmAction)
+            if (a == pitmod::kConfirmAction)
                 box.also = "picks the lit one";
             else if (a == pitmod::kMoveRightAction)
                 box.also = "light one box on";
             else if (a == pitmod::kMoveLeftAction)
                 box.also = "light one box back";
+            else if (a == pitmod::kPitAction)
+                box.also = "leave early";
             else if (a == pitmod::kDamageAction)
                 box.also = g_settings.repair.on ? "repairs: ON" : "repairs: OFF";
             for (int i = 0; i < pitmod::kSlots; ++i)
             {
                 const pitmod::Bind &b = g_binds.slot[static_cast<size_t>(a)][static_cast<size_t>(i)];
-                box.button[static_cast<size_t>(i)] = pitmod::button_label(b);
-                if (b.button == 0 || !box.note.empty())
-                    continue;
-                const auto pad = std::find_if(view.pads.begin(), view.pads.end(), [&](const ip::Pad &p) { return pitmod::device_id(p.vid, p.pid) == b.device; });
-                if (pad == view.pads.end())
-                {
-                    box.note = "not connected";
-                    box.connected = i != 0;
-                }
-                else if (view.pads.size() > 1)
-                    box.note = pad->name;
+                box.button[static_cast<size_t>(i)] = label_of(b);
+                box.gone[static_cast<size_t>(i)] = view.looked && pitmod::bind_gone(b, view.gamepad.ok, devices);
             }
+            if (box.gone[0] || box.gone[1] || box.gone[2])
+                box.note = "not connected";
+            else if (const pitmod::Bind &b = g_binds.slot[static_cast<size_t>(a)][0]; b.button != 0 && view.pads.size() > 1)
+                for (const ip::Pad &p : view.pads)
+                    if (pitmod::device_id(p.vid, p.pid) == b.device)
+                        box.note = p.name;
         }
         out.seconds = g_picker.seconds_left(now);
         out.warning = g_binds_warn;
@@ -1231,10 +1377,6 @@ namespace
     {
         using State = pitmod::BindPicker::State;
         const ULONGLONG now = GetTickCount64();
-        ImGui::TextWrapped("Click a box, then press the button for it on your wheel or button box.");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("A real D-pad (a gamepad's, or a wheel's hat) always moves the menu without any setup.\n"
-                              "\"+ second button\" adds another one for the same thing. Keyboard keys can't be used.");
         pitmod::binds_draw::View view = binds_view(now);
         if (!g_picker.message().empty())
         {
@@ -1248,7 +1390,8 @@ namespace
                 std::snprintf(line, sizeof(line), "Step %d of %d: press the button for %s (%d s).", g_wizard + 1, wizard_steps(),
                     pitmod::kActionNames[wizard_action(g_wizard)], g_picker.seconds_left(now));
             else
-                std::snprintf(line, sizeof(line), "Press the button for %s%s now (%d s).", pitmod::kActionNames[g_picker.action()],
+                std::snprintf(line, sizeof(line), g_picker.action() == pitmod::kPitAction ? "Feet off the pedals, then press the button or pedal for %s%s (%d s)."
+                    : "Press the button for %s%s now (%d s). A pedal works for the pit button only.", pitmod::kActionNames[g_picker.action()],
                     g_pick_slot == 1 ? " (second)" : "", g_picker.seconds_left(now));
             view.message = line;
             view.tone = pitmod::binds_draw::Tone::ask;
@@ -1262,13 +1405,16 @@ namespace
         view.repairs_always = g_settings.repair_box_always;
         view.hides_buttons = g_settings.hide_wheel_buttons;
         const pitmod::binds_draw::Out out = pitmod::binds_draw::draw(view, width);
-        if (out.clear >= 0)
+        if (key_just_taken(now))
+            ;                                                // Space or Enter was picked, not a click
+        else if (out.clear >= 0)
         {
             g_picker.cancel();
             g_wizard = -1;
-            g_binds.slot[static_cast<size_t>(out.clear)][static_cast<size_t>(out.clear_slot)] = {};
+            const bool moved = out.clear_slot == 0 && g_binds.slot[static_cast<size_t>(out.clear)][1].button != 0;
+            g_binds.clear(out.clear, out.clear_slot);
             save_binds("changed to");
-            g_binds_done = "Saved: " + saved_line(out.clear, out.clear_slot) + ".";
+            g_binds_done = moved ? "Saved: " + saved_line(out.clear, 0) + ", the second one moved up." : std::string("Saved: that button is gone from ") + pitmod::kActionNames[out.clear] + ".";
             g_binds_warn.clear();
         }
         else if (out.pick >= 0)
@@ -1282,12 +1428,6 @@ namespace
                 g_binds_done = "Nothing changed.";
             else
                 start_pick(out.pick, out.pick_slot, now);
-        }
-        else if (g_picker.state() == State::waiting && ImGui::IsKeyPressed(ImGuiKey_Escape))
-        {
-            g_picker.cancel();
-            g_wizard = -1;
-            g_binds_done = "Nothing changed.";
         }
 
         // v0.48.2: "Reset buttons" belongs to Your buttons: the first of its buttons at the bottom, big and orange.
@@ -1336,20 +1476,20 @@ namespace
                 g_reset_ask = false;
             }
             if (ImGui::IsItemHovered(0))
-                ImGui::SetTooltip("Takes every button away, the pit button too. It asks first.\nTo get working buttons back, use \"Reset buttons\" above.");
+                ImGui::SetTooltip("Takes every button away, the D-pad and the pit button too. It asks first.\nTo get working buttons back, use \"Reset buttons\" above.");
         }
         else
         {
-            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "Clear every button, the pit button too?");
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "Clear every button, the D-pad and the pit button too?");
             ImGui::SameLine();
             if (ImGui::Button("Yes, clear all"))
             {
                 g_clear_ask = false;
                 g_picker.cancel();
                 g_wizard = -1;
-                g_binds = pitmod::Binds::defaults();
+                g_binds = pitmod::Binds{};
                 save_binds("cleared to");
-                g_binds_done = "Saved: all buttons cleared. A real D-pad still moves the menu; set your pit button again. \"Reset buttons\" brings the last ones back.";
+                g_binds_done = "Saved: all buttons cleared. Click a box to set one, or \"Reset buttons\" for the last ones.";
                 g_binds_warn.clear();
             }
             ImGui::SameLine();
@@ -1364,17 +1504,17 @@ namespace
         std::string cross;
         for (int a = 0; a < 4; ++a)
             for (const pitmod::Bind &b : to.slot[static_cast<size_t>(a)])
-                if (b.button != 0)
+                if (b.button != 0 && b != pitmod::Bind{pitmod::kPadDevice, pitmod::kHatCode + a})
                 {
-                    cross += std::string(cross.empty() ? "" : ", ") + pitmod::kActionNames[a] + " " + pitmod::button_label(b);
+                    cross += std::string(cross.empty() ? "" : ", ") + pitmod::kActionNames[a] + " " + label_of(b);
                     break;
                 }
         std::string pit;
         for (const pitmod::Bind &b : to.slot[pitmod::kPitAction])
             if (b.button != 0 && pit.empty())
-                pit = pitmod::button_label(b);
-        std::string out = cross.empty() ? "Up, Down, Left, Right: the D-pad (or your controller)." : "Up, Down, Left, Right: " + cross + ", and the D-pad.";
-        out += pit.empty() ? " Pit button: none, set it after the reset." : " Pit button: " + pit + ".";
+                pit = label_of(b);
+        std::string out = cross.empty() ? "Up, Down, Left, Right: the D-pad." : "Up, Down, Left, Right: " + cross + ", and the D-pad.";
+        out += pit.empty() ? " Pit button: none, click its box to set it." : " Pit button: " + pit + ".";
         return out + " Confirm, Move left / right and the box buttons are cleared. Repairs keeps its button.";
     }
 
@@ -1420,7 +1560,7 @@ namespace
             g_binds = to;
             save_binds(from_log ? "reset to (the last ones with a pit button in the log)" : "reset to");
             g_binds_warn.clear();
-            g_binds_done = to.has_pit() ? "Saved: your buttons are back. A D-pad works too." : "Saved: the D-pad moves the menu. Set your pit button: click the box \"Pit button\".";
+            g_binds_done = to.has_pit() ? "Saved: your buttons are back. The D-pad works too." : "Saved: the D-pad moves the menu. Click the box \"Pit button\" to set it.";
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel##reset"))
@@ -1430,47 +1570,41 @@ namespace
     void draw_controls_details();
     void double_press_setting();             // below, with the box editor
 
-    // v0.42.0: the top of the Controls tab, short: the D-pad works, what was found, and the pit button if a wheel has none.
+    // v1.1.24: the top of the Controls tab: two steps, what was found, and if a device with a button of ours is gone.
     void draw_controls_top()
     {
         namespace ip = pitmod::input_probe;
-        const ImVec4 green(0.35f, 0.85f, 0.40f, 1.0f), yellow(1.0f, 0.82f, 0.10f, 1.0f);
-        ImGui::TextColored(green, "Your D-pad or controller already works.");
+        pitmod::binds_draw::steps();
         const ip::View &view = ip::view();
         std::string found;
-        bool wheel = false;
         for (const ip::Pad &p : view.pads)
-        {
-            wheel = wheel || !pitmod::is_controller(pitmod::device_id(p.vid, p.pid));
             found += (found.empty() ? "" : ",  ") + p.name;
-        }
         if (g_guard.multiplayer_latched())
             found = "off in multiplayer";
-        else if (ip::failed())
-            found = "devices can't be read (the D-pad still works)";
         else if (!view.looked)
             found = "looking...";
         else if (found.empty())
-            found = "no wheel, gamepad or button box";
-        ImGui::SameLine();
-        ImGui::TextDisabled("  Found: %s", found.c_str());
-        const bool pit = g_binds.has_pit();
-        if (wheel && !pit && g_settings.wheel_input)
-            ImGui::TextColored(yellow, "Set your pit button: click the box \"Pit button\" below, then press it on your wheel.");
-        if (view.looked && view.pads.empty() && !ip::failed() && !g_guard.multiplayer_latched() && (g_binds.has_pit() || g_last_binds.has_pit()))
-            ImGui::TextColored(yellow, "No wheel found: is it on? Its buttons can't be set or used until it is (\"Devices and more\" looks again).");
+            found = view.gamepad.ok ? "gamepad" : "no wheel, gamepad or button box";
+        ImGui::TextDisabled("Found: %s", found.c_str());
+        bool gone = false;
+        if (view.looked && g_settings.wheel_input && !g_guard.multiplayer_latched())
+            for (const auto &places : g_binds.slot)
+                for (const pitmod::Bind &b : places)
+                    gone = gone || (b.button != 0 && b.device != pitmod::kPadDevice && b.device != pitmod::kKeyDevice &&
+                        std::none_of(view.pads.begin(), view.pads.end(), [&](const ip::Pad &p) { return pitmod::device_id(p.vid, p.pid) == b.device; }));
+        if (gone)
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.10f, 1.0f), "A device with one of your buttons isn't connected. Is it on? (\"Devices and more\" looks again.)");
         if (g_settings.custom_layout && !g_menu.layout().any_dir())
-            ImGui::TextDisabled("Own tyre layout: Left / Right light a tyre, Up picks it (the D-pad or your Up / Down / Left / Right), or its box button.");
+            ImGui::TextDisabled("Own tyre layout: Left / Right light a tyre, Up picks it, or its box button.");
     }
 
     // The right half: the buttons (the cross, the pit button, Move left / Move right / Confirm).
     void controls_buttons_panel()
     {
-        ImGui::SeparatorText("Your buttons");
         if (!g_settings.wheel_input)
         {
-            ImGui::TextWrapped("Wheel buttons are off: only a D-pad moves the menu.");
-            if (ImGui::Button("Use my wheel's buttons"))
+            ImGui::TextWrapped("Your buttons are off: only the D-pad moves the menu.");
+            if (ImGui::Button("Use my buttons"))
             {
                 g_settings.wheel_input = true;
                 reshade::set_config_value(nullptr, kSection, "WheelInput", g_settings.wheel_input);
@@ -1478,9 +1612,9 @@ namespace
             }
             return;
         }
-        if (g_guard.multiplayer_latched() || pitmod::input_probe::failed())
+        if (g_guard.multiplayer_latched())
         {
-            ImGui::TextUnformatted(g_guard.multiplayer_latched() ? "Off in multiplayer." : "Off: DirectInput could not be used (see the log).");
+            ImGui::TextUnformatted("Off in multiplayer.");
             return;
         }
         draw_binds(ImGui::GetContentRegionAvail().x);
@@ -1511,8 +1645,8 @@ namespace
         ImGui::SameLine();
         if (ImGui::RadioButton("Rotary", g_settings.rotary) && !g_settings.rotary)
             g_settings.rotary = true, mode_changed = true;
-        help("Buttons: Up / Down / Left / Right (or the D-pad), a press lights a tyre, the same press again picks it.\n"
-             "Rotary: a knob or two buttons move the light left and right, Confirm picks.\nThe D-pad and the pit button work in both.");
+        help("Buttons: Up / Down / Left / Right, a press lights a tyre, the same press again picks it.\n"
+             "Rotary: a knob or two buttons move the light left and right, Confirm picks.\nAll buttons you have set work in both.");
         if (mode_changed)
         {
             reshade::set_config_value(nullptr, kSection, "InputMode", g_settings.rotary ? 1 : 0);
@@ -1534,28 +1668,28 @@ namespace
     void draw_controls_details()
     {
         namespace ip = pitmod::input_probe;
-        if (ImGui::Checkbox("Use the wheel for our menu and the pit button", &g_settings.wheel_input))
+        if (ImGui::Checkbox("Use my buttons (off: only the D-pad, and no pit button)", &g_settings.wheel_input))
         {
             reshade::set_config_value(nullptr, kSection, "WheelInput", g_settings.wheel_input);
             pitmod::log::line("Wheel: use for our menu and the pit button %s in the Add-ons tab", g_settings.wheel_input ? "enabled" : "disabled");
         }
-        if (ImGui::Checkbox("Hide menu buttons from the game while our menu is open", &g_settings.hide_wheel_buttons))
+        if (ImGui::Checkbox("Hide menu buttons and keys from the game while our menu is open", &g_settings.hide_wheel_buttons))
         {
             reshade::set_config_value(nullptr, kSection, "HideWheelButtons", g_settings.hide_wheel_buttons);
             pitmod::log::line("Wheel: hide menu buttons from the game %s in the Add-ons tab", g_settings.hide_wheel_buttons ? "enabled" : "disabled");
         }
         if (g_guard.multiplayer_latched())
             ImGui::TextUnformatted("Off in multiplayer.");
-        else if (ip::failed())
-            ImGui::TextUnformatted("Off: DirectInput could not be used (see the log).");
         else
         {
+            if (ip::failed())
+                ImGui::TextUnformatted("Wheels and button boxes can't be read: DirectInput could not be used (see the log).");
             const ip::View &view = ip::view();
             if (const char *what = ip::stuck(GetTickCount64()); what != nullptr)
                 ImGui::Text("DirectInput does not answer (%s).", what);
             else if (!view.looked)
                 ImGui::TextUnformatted("Looking for devices...");
-            else if (view.pads.empty())
+            else if (view.pads.empty() && !view.gamepad.ok)
                 ImGui::TextUnformatted("No wheel, gamepad or button box found.");
             for (const ip::Pad &p : view.pads)
             {
@@ -1566,6 +1700,11 @@ namespace
                     ImGui::TextUnformatted("It does not answer.");
                     continue;
                 }
+                if (p.kind != pitmod::PadKind::other)
+                {
+                    ImGui::TextUnformatted("See Gamepad below.");
+                    continue;
+                }
                 pitmod::InputState buttons = p.track.state();
                 buttons.hats = {};
                 ImGui::Text("Pressed: %s", pitmod::held_text(buttons).c_str());
@@ -1573,13 +1712,15 @@ namespace
                     ImGui::Text("Hat %d: %s", i + 1, pitmod::hat_text(p.track.state().hats[static_cast<size_t>(i)]).c_str());
             }
         }
-        // Keys only here on the screen, never in the log.
-        ImGui::SeparatorText("Keyboard");
-        std::string keys;
-        for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; ++k)
-            if (const auto key = static_cast<ImGuiKey>(k); ImGui::IsKeyDown(key))
-                keys += (keys.empty() ? "" : ", ") + std::string(ImGui::GetKeyName(key));
-        ImGui::Text("Pressed: %s", keys.empty() ? "nothing" : keys.c_str());
+        if (const ip::View &view = ip::view(); view.gamepad.ok)
+        {
+            ImGui::SeparatorText("Gamepad");
+            std::string down;
+            for (int b = 1; b <= pitmod::kMaxCodes; ++b)
+                if (view.gamepad.track.state().down(b))
+                    down += (down.empty() ? "" : ", ") + label_of({pitmod::kPadDevice, b});
+            ImGui::Text("Pressed: %s", down.empty() ? "nothing" : down.c_str());
+        }
         ImGui::Separator();
         if (ImGui::Button("Look for devices again"))
             ip::rescan();
@@ -1835,16 +1976,15 @@ namespace
     void poll_dpad(const ams2::SharedMemory &sm)
     {
         const ULONGLONG now = GetTickCount64();
-        // With the D-pad filter on, the game and so the shared memory don't see the presses meant for us: take them from the filter.
-        const uint32_t mask = sm.mDPad | pitmod::dpad_hook::raw_mask(now) | g_wheel.menu;
-        const pitmod::DPadInput::Presses p = g_dpad.update(mask, now);
+        // v1.1.24: only our own reading. The game's mDPad would also move the menu after the driver took the D-pad off its boxes.
+        const pitmod::DPadInput::Presses p = g_dpad.update(g_wheel.menu, now);
         // Presses only reach the menu while it is open and the game is playing in a guarded session. A press in the
         // same poll as a pause, or before the menu opened, goes nowhere (the game still sees it as always).
         const bool forward = g_settings.tyre_menu && g_menu.consuming() && menu_eligible(sm);
         for (int i = 0; i < p.count; ++i)
         {
             g_dpad_last_press_ms = now;
-            PITMOD_DLOG("D-pad press: %s  (#%llu, mDPad 0x%X, wheel 0x%X, game %s)%s", pitmod::dpad_dir_name(p.dir[i]),
+            PITMOD_DLOG("D-pad press: %s  (#%llu, mDPad 0x%X, ours 0x%X, game %s)%s", pitmod::dpad_dir_name(p.dir[i]),
                 static_cast<unsigned long long>(g_dpad.press_count(p.dir[i])), sm.mDPad, g_wheel.menu, pitmod::names::game_state(sm.mGameState),
                 forward ? " -> tyre menu" : "");
             if (forward)
@@ -1892,7 +2032,7 @@ namespace
         const ULONGLONG now = GetTickCount64();
         const bool buttons = g_settings.hide_wheel_buttons && g_settings.wheel_input;
         const auto &damage_binds = g_binds.slot[pitmod::kDamageAction];
-        const bool damage_button = buttons && (damage_binds[0].button != 0 || damage_binds[1].button != 0);   // also with the tyre menu off
+        const bool damage_button = buttons && damage_binds != std::array<pitmod::Bind, pitmod::kSlots>{};   // also with the tyre menu off
         const bool option = ((g_settings.dpad_filter || buttons) && g_settings.tyre_menu) || damage_button;
         const bool want = option && g_guard.active() && pitmod::build_guard::allows(pitmod::build_guard::Feature::input_hooks);
         if (want && stable && !dh::installed() && !failed)
@@ -1910,7 +2050,7 @@ namespace
         const bool ready = want && dh::installed() && sm != nullptr && menu_eligible(*sm);
         const bool on = ready && g_settings.tyre_menu && g_menu.consuming();
         const bool damage_on = ready && damage_button && g_repair_box && repair_box_possible();
-        dh::set_buttons(buttons ? g_wheel.masks : std::vector<dh::WheelMask>{});
+        dh::set_masks(g_wheel.masks);
         dh::set_filtering(on && g_settings.dpad_filter, now, on && buttons, damage_on);
 #if PITMOD_DEV
         static bool damage_was_on = false;
@@ -1926,8 +2066,8 @@ namespace
 #if PITMOD_DEV
             const dh::Stats s = dh::stats();
             if (on)
-                pitmod::log::line("D-pad filter: ON, hidden from the game: D-pad %s (%d device(s) with a hat, XInput %s), menu buttons %s (%d wheel(s))",
-                    g_settings.dpad_filter ? "yes" : "no", s.hats, s.xinput ? "yes" : "no", buttons ? "yes" : "no", s.wheels);
+                pitmod::log::line("D-pad filter: ON, hidden from the game: D-pad %s (%d device(s) with a hat, XInput %s), menu buttons %s (%d device(s), keyboard %s)",
+                    g_settings.dpad_filter ? "yes" : "no", s.hats, s.xinput ? "yes" : "no", buttons ? "yes" : "no", s.wheels, s.keyboard ? "seen" : "not seen");
             else
                 pitmod::log::line("D-pad filter: OFF, %u presses kept from the game (%u reads changed)", s.presses_hidden - at_open.presses_hidden, s.reads_changed - at_open.reads_changed);
             at_open = s;
@@ -2206,6 +2346,7 @@ namespace
                 pitmod::names::session_state(sm.mSessionState), cl::game_mode());
         }
         const bool in_box = sm.mGameState == ams2::GAME_INGAME_PLAYING && sm.mPitMode == ams2::PIT_MODE_IN_PIT;
+        g_standing_since = !in_box ? 0 : g_standing_since != 0 ? g_standing_since : now;
         const bool on = g_settings.leave_early && *not_here == '\0';
         cl::set_button(on);
         cl::set_wait_for_go(g_settings.wait_for_crew);
@@ -2213,15 +2354,9 @@ namespace
         cl::set_playing(now, on && in_box);
         pitmod::game_tyre::set_after_update(&cl::tick);
 
-        using From = pitmod::PitPress::Result;
-        static pitmod::PitPress presses;
-        const From from = presses.update(now, (sm.mJoyPad0 & g_settings.pit_button) != 0, g_wheel.pit);
-        const bool press = from == From::wheel || from == From::gamepad;
-        if (in_box && g_settings.leave_early && (from == From::not_the_gamepad || from == From::wheel_unknown))
-            pitmod::log::line("Pit button: press NOT used: %s", from == From::not_the_gamepad ? "it was another button of the wheel" : "the wheel does not answer, it could be another button of it");
-        if (press && in_box && g_settings.leave_early && g_guard.active())
+        if (!g_wheel.pit.empty() && in_box && g_settings.leave_early && g_guard.active())
         {
-            pitmod::log::line("Pit button: pressed on the %s", from == From::wheel ? "wheel" : "gamepad");
+            pitmod::log::line("Pit button: pressed on the %s", g_wheel.pit.c_str());
             cl::repair_tick(now, sm.mGameState == ams2::GAME_INGAME_PLAYING);
             const char *why = *not_here == '\0' ? cl::press(now) : not_here;
             if (*why != '\0')
@@ -3383,7 +3518,6 @@ void pitmod::monitor::init()
     reshade::get_config_value(nullptr, kSection, "AimForRain", g_settings.aim_for_rain);
     reshade::get_config_value(nullptr, kSection, "CooldownLaps", g_settings.cooldown_laps);
     reshade::get_config_value(nullptr, kSection, "FuelMargin", g_settings.fuel_margin);
-    reshade::get_config_value(nullptr, kSection, "PitButton", g_settings.pit_button);
     load_repair();
     reshade::get_config_value(nullptr, kSection, "WheelInput", g_settings.wheel_input);
     reshade::get_config_value(nullptr, kSection, "HideWheelButtons", g_settings.hide_wheel_buttons);
@@ -3444,9 +3578,9 @@ void pitmod::monitor::init()
     if (g_settings.menu_bottom_px > 1000)
         g_settings.menu_bottom_px = 1000;
     g_dpad.set_debounce_ms(g_settings.dpad_debounce_ms);
-    log::line("Settings: tyre menu %s, set tyre %s, set fuel %s, fuel bar %s, rain marker %s, wheel buttons %s, hide them from the game %s, pit button 0x%X",
+    log::line("Settings: tyre menu %s, set tyre %s, set fuel %s, fuel bar %s, rain marker %s, own buttons %s, hide them from the game %s",
         g_settings.tyre_menu ? "on" : "off", g_settings.set_tyre ? "on" : "off", g_settings.set_fuel ? "on" : "off", g_settings.fuel_bar ? "on" : "off",
-        g_settings.rain_forecast ? "on" : "off", g_settings.wheel_input ? "on" : "off", g_settings.hide_wheel_buttons ? "on" : "off", g_settings.pit_button);
+        g_settings.rain_forecast ? "on" : "off", g_settings.wheel_input ? "on" : "off", g_settings.hide_wheel_buttons ? "on" : "off");
     log::line("Settings: pit button waits for the crew's go %s", g_settings.wait_for_crew ? "on" : "off");
     log::line("Settings: pit button lets the crew finish the stop %s", g_settings.crew_finish ? "on" : "off");
     log::line("Settings: fuel safety margin %s (ReShade.ini FuelMargin), %.1f laps extra after the finish", g_settings.fuel_margin ? "on" : "off", g_settings.cooldown_laps);
@@ -3465,7 +3599,7 @@ void pitmod::monitor::init()
         g_settings.fuel_bar_bottom_px, g_settings.rain_minute, g_settings.aim_for_rain ? "on" : "off");
     log_layout("starts", "fuel bar", g_settings.fuel_bar_at);
     log_layout("starts", "tyre menu", g_settings.menu_at);
-    log::line("Monitor: pit button stops the fuel and lets the car go %s, in races %s (ReShade.ini LeaveEarly / LeaveEarlyRace / PitButton)", g_settings.leave_early ? "on" : "off",
+    log::line("Monitor: pit button stops the fuel and lets the car go %s, in races %s (ReShade.ini LeaveEarly / LeaveEarlyRace)", g_settings.leave_early ? "on" : "off",
         g_settings.leave_early && g_settings.leave_early_race ? "on" : "off");
     log::line("Monitor: hide the D-pad from the game while our menu is open %s (ReShade.ini DPadFilter)", g_settings.dpad_filter ? "on" : "off");
     log::line("Monitor: each pit request starts with no tyre change %s (ReShade.ini NoTyreDefault)", g_settings.no_tyre_default ? "on" : "off");
@@ -3530,6 +3664,10 @@ namespace pitmod::monitor
         log::line("Shared memory status: %s -> %s", status_name(g_prev_status), status_name(status));
         g_prev_status = status;
     }
+
+    if (status != ShmReader::Status::torn)
+        g_shm_note.update(status == ShmReader::Status::ok ? pitmod::ShmNote::Look::readable :
+            status == ShmReader::Status::version_mismatch || g_reader->too_small() ? pitmod::ShmNote::Look::wrong : pitmod::ShmNote::Look::missing, GetTickCount64());
 
     const bool fresh = status == ShmReader::Status::ok;
     const ams2::SharedMemory *sm = g_reader->has_snapshot() ? &g_reader->snapshot() : nullptr;
@@ -3667,6 +3805,14 @@ void pitmod::monitor::on_frame()
 #endif
 }
 
+void pitmod::monitor::overlay_open(const void *runtime, bool open)
+{
+    const std::lock_guard<std::mutex> lock(g_overlay_lock);
+    std::erase(g_overlays, runtime);
+    if (open)
+        g_overlays.push_back(runtime);
+}
+
 void pitmod::monitor::overlay_closed()
 {
     std::lock_guard lock(g_tick_lock);
@@ -3683,6 +3829,12 @@ namespace
         const bg::Identity &id = bg::identity();
         const ImVec4 green(0.4f, 1.0f, 0.4f, 1.0f), orange(1.0f, 0.65f, 0.2f, 1.0f), red(1.0f, 0.4f, 0.35f, 1.0f), grey(0.8f, 0.8f, 0.8f, 1.0f);
         const ImVec4 colour = m == bg::Mode::full ? green : m == bg::Mode::checking ? grey : m == bg::Mode::unverified ? orange : red;
+        if (g_shm_note.show())                               // no green "on" while nothing can work
+        {
+            ImGui::TextDisabled("Game build: %s %s  |  off until the game can be read, see the top of this page", *id.exe != '\0' ? id.exe : "?", *id.version != '\0' ? id.version : "?");
+            ImGui::Separator();
+            return;
+        }
         ImGui::TextColored(colour, "Game build: %s %s  |  Mode: %s (%s)", *id.exe != '\0' ? id.exe : "?", *id.version != '\0' ? id.version : "?",
             bg::mode_name(m), bg::mode_why());
         if (m == bg::Mode::unverified)
@@ -3706,9 +3858,9 @@ namespace
                 ImGui::PopTextWrapPos();
             }
 #if PITMOD_DEV
-            ImGui::TextDisabled("Always on: fuel bar, laps, our menu with the D-pad and the wheel, the headset panel (shared memory only).");
+            ImGui::TextDisabled("Always on: fuel bar, laps, our menu and its buttons, the headset panel (shared memory only).");
 #else
-            ImGui::TextDisabled("Always on: fuel bar, laps, our menu with the D-pad and the wheel, the headset panel if ticked (shared memory only).");
+            ImGui::TextDisabled("Always on: fuel bar, laps, our menu and its buttons, the headset panel if ticked (shared memory only).");
 #endif
             ImGui::TreePop();
         }
@@ -3722,12 +3874,17 @@ namespace
     void button_row(int action, const char *what, ULONGLONG now)
     {
         const pitmod::Bind &bound = g_binds.slot[static_cast<size_t>(action)][0];
-        ImGui::Text("Button: %s", bound.button == 0 ? "none" : pitmod::button_label(bound).c_str());
+        ImGui::TextUnformatted("Button:");
+        ImGui::SameLine();
+        const std::string name = bound.button == 0 ? "none" : label_of(bound);
+        const float name_w = pitmod::binds_draw::draw_name(nullptr, ImVec2(), 0, name);
+        pitmod::binds_draw::draw_name(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(), ImGui::GetColorU32(ImGuiCol_Text), name);
+        ImGui::Dummy(ImVec2(name_w, ImGui::GetTextLineHeight()));
         ImGui::SameLine();
         const bool waiting = g_picker.state() == pitmod::BindPicker::State::waiting && g_picker.is(action, 0);
         if (!g_settings.wheel_input)
-            ImGui::TextDisabled("(turn on \"Use the wheel for our menu\" in the Controls tab)");
-        else if (ImGui::Button(waiting ? "Cancel##boxbtn" : "Press its button##boxbtn"))
+            ImGui::TextDisabled("(turn on \"Use my buttons\" in the Controls tab)");
+        else if (ImGui::Button(waiting ? "Cancel##boxbtn" : "Press its button##boxbtn") && !key_just_taken(now))
         {
             g_picker.cancel();
             g_wizard = -1;
@@ -3742,7 +3899,7 @@ namespace
             if (ImGui::Button("Clear##boxbtn"))
             {
                 g_picker.cancel();
-                g_binds.slot[static_cast<size_t>(action)][0] = {};
+                g_binds.clear(action, 0);
                 save_binds("changed to");
                 g_binds_done = "Saved: " + saved_line(action, 0) + ".";
                 g_binds_warn.clear();
@@ -3841,9 +3998,9 @@ namespace
             dl->AddText(ImVec2(a.x + fs * 0.3f, a.y + fs * 0.15f), IM_COL32(255, 255, 255, 140), top);
             const bool has = bx.option == MenuOption::none || g_menu.option_available(bx.option);
             dl->AddText(ImVec2(a.x + fs * 0.3f, a.y + fs * 1.15f), has ? IM_COL32(255, 255, 255, 245) : IM_COL32(255, 255, 255, 90), TyreMenu::custom_label(bx.option));
-            const std::string button = editable ? pitmod::button_label(g_binds.slot[static_cast<size_t>(pitmod::kBoxAction + i)][0]) : std::string();
+            const std::string button = editable ? label_of(g_binds.slot[static_cast<size_t>(pitmod::kBoxAction + i)][0]) : std::string();
             if (!button.empty())
-                dl->AddText(ImVec2(a.x + fs * 0.3f, b.y - fs * 1.15f), IM_COL32(255, 140, 40, 230), button.c_str());
+                pitmod::binds_draw::draw_name(dl, ImVec2(a.x + fs * 0.3f, b.y - fs * 1.15f), IM_COL32(255, 140, 40, 230), button, b.x - a.x - fs * 0.6f);
             dl->PopClipRect();
         }
         ImGui::SetCursorScreenPos(p0);
@@ -3871,7 +4028,7 @@ namespace
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("A tyre that is already in another box swaps with this one.");
             ImGui::SetNextItemWidth(220.0f);
-            if (ImGui::BeginCombo("D-pad##box", kDirNames[l.box[i].dir + 1]))
+            if (ImGui::BeginCombo("Direction##box", kDirNames[l.box[i].dir + 1]))
             {
                 for (int d = -1; d < pitmod::kDPadDirCount; ++d)
                     if (ImGui::Selectable(kDirNames[d + 1], d == l.box[i].dir) && d != l.box[i].dir)
@@ -3882,7 +4039,7 @@ namespace
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("The D-pad direction (or the wheel's Up / Down / Left / Right buttons) that also picks this box.\n"
+                ImGui::SetTooltip("The direction (your Up / Down / Left / Right buttons) that also picks this box.\n"
                     "With no direction on any box: Left / Right move the light, Up picks it.");
             const int action = pitmod::kBoxAction + i;
             char box_name[16];
@@ -4307,17 +4464,23 @@ namespace
     }
 }
 
-void pitmod::monitor::draw_settings_tab()
+void pitmod::monitor::draw_settings_tab(reshade::api::effect_runtime *runtime)
 {
     std::lock_guard lock(g_tick_lock);
+    g_tab_seen = GetTickCount64();
+    pick_key(runtime);
+    look_at_keys(runtime);
     const CalmStyle calm;
     ImGui::TextDisabled("EasyPit v%s", AMS2PITMOD_VERSION);
+    pitmod::tab_draw::top_note(pitmod::top_note(g_shm_note.show(), g_settings.leave_early, g_binds.has_pit()));
     if (!ImGui::BeginTabBar("##ams2pitmod_tabs", ImGuiTabBarFlags_None))
         return;
     namespace td = pitmod::tab_draw;
     if (td::tab("Controls", tab_icons::wheel_round))
     {
+        pitmod::binds_draw::begin_page();
         draw_controls_tab();
+        pitmod::binds_draw::end_page();
         ImGui::EndTabItem();
     }
     if (td::tab("Layout", tab_icons::move_box))

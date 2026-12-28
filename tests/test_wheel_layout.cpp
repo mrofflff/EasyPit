@@ -1,4 +1,4 @@
-// Offline tests for src/wheel_layout: which buttons do what, picking them, and whose press a pit button press is.
+// Offline tests for src/wheel_layout and src/pad_map: which buttons do what, picking them, and the names of gamepads and keys.
 
 #include "wheel_layout.h"
 
@@ -25,7 +25,7 @@ namespace
         }                                                                              \
     } while (0)
 
-    constexpr uint32_t kMoza = 0x346E0005, kG29 = 0x046DC24F, kBox = 0x12345678, kSony = 0x054C0CE6;
+    constexpr uint32_t kMoza = 0x346E0005, kG29 = 0x046DC24F, kBox = 0x12345678;
     const DeviceButtons kEs = Binds::es_layout().on(kMoza);
 
     InputState held(std::initializer_list<int> buttons)
@@ -40,7 +40,7 @@ namespace
     {
         const Binds d = Binds::es_layout();
         CHECK((kEs == DeviceButtons{{{5, 0}, {7, 0}, {8, 0}, {6, 0}, {36, 0}}}) && d.uses(kMoza) && !d.uses(kG29) && d.on(kG29) == DeviceButtons{});
-        CHECK(is_known_wheel(kMoza) && !is_known_wheel(kG29) && is_controller(kSony) && !is_controller(kMoza) && device_id(0x346E, 5) == kMoza);
+        CHECK(device_id(0x346E, 5) == kMoza);
         CHECK(d.text(0) == "346E:0005/5 -" && d.text(kPitAction) == "346E:0005/36 -" && Binds{}.text(2) == "- -");
         Binds b;
         for (int a = 0; a < kActions; ++a)
@@ -48,7 +48,7 @@ namespace
         CHECK(b == d && b.set_text(0, "- 1234:5678/128") && b.text(0) == "- 1234:5678/128" && b.on(kBox)[0][1] == 128 && b.on(kMoza)[0][0] == 0);
         CHECK(b.set_text(0, "346e:0005/5") && b.text(0) == "346E:0005/5 -" && b.set_text(0, "- -") && b.text(0) == "- -");
         const Binds before = b;
-        for (const char *bad : {"", "5", "346E:0005", "346E:0005/", "346E:0005/0", "346E:0005/129", "346E:0005/-1", "346E:0005/5x", "x -", "- - -", "054C:0CE6/1"})
+        for (const char *bad : {"", "5", "346E:0005", "346E:0005/", "346E:0005/0", "346E:0005/129", "346E:0005/-1", "346E:0005/5x", "x -", "- - - -", "0000:0001/5", "346E:0005/H5Up", "346E:0005/H1", "PAD/", "PAD/Q", "KEY/27", "KEY/1", "KEY/300", "KEY/"})
             CHECK(!b.set_text(0, bad) && b == before);
         CHECK(b.set_text(kPitAction, "346E:0005/4 -") && b.set_text(0, "346E:0005/1 046D:C24F/4"));      // any button
         b = d;
@@ -64,7 +64,7 @@ namespace
         Binds b = Binds::es_layout();
         BindPicker p;
         uint64_t t = 1000;
-        const auto devices = [&] { return std::vector<BindPicker::Device>{{kMoza, &moza}, {kBox, &box}, {kSony, &pad}}; };
+        const auto devices = [&] { return std::vector<BindPicker::Device>{{kMoza, &moza}, {kBox, &box}, {kPadDevice, &pad}}; };
         const auto step = [&] { t += 10; return p.update(t, devices(), &b); };
         const auto press = [&](InputTrack &on, std::initializer_list<int> buttons) { on.update(held(buttons), t); return step(); };
         for (InputTrack *x : {&moza, &box, &pad})
@@ -88,12 +88,10 @@ namespace
         step();
         CHECK(!p.blocks());
 
-        // Two at once, and a controller: still waiting. Then a good one.
+        // Two at once: still waiting. Then a good one.
         p.start(1, 0, t);
         step();
         CHECK(!press(moza, {21, 22}) && p.state() == S::waiting && !p.message().empty());
-        press(moza, {});
-        CHECK(!press(pad, {1}) && p.state() == S::waiting && b.text(1) == "346E:0005/20 -");
         press(moza, {});
         CHECK(press(moza, {7}) && b.text(1) == "346E:0005/7 -" && p.message().empty());
         press(moza, {});
@@ -123,20 +121,19 @@ namespace
         // The box it leaves still has its second button: no "has no button now".
         p.start(kPitAction, 0, t);
         step();
-        CHECK(press(moza, {5}) && b.text(kPitAction) == "346E:0005/5 -" && b.text(0) == "- 1234:5678/3");
+        CHECK(press(moza, {5}) && b.text(kPitAction) == "346E:0005/5 -" && b.text(0) == "1234:5678/3 -");             // its second one moves up
         CHECK(p.note() == "Button 5 was on Up, now moved to Pit button.");
         press(moza, {});
         p.start(1, 1, t);
         step();
         CHECK(press(box, {9, 3}) && b.text(0) == "- -" && b.text(1) == "346E:0005/7 1234:5678/3");
-        CHECK(p.note() == "Button 3 was on Up (second), now moved to Down (second). Up has no button now.");
+        CHECK(p.note() == "Button 3 was on Up, now moved to Down (second). Up has no button now.");
         press(box, {9});
-        // A refused press while it waits, then a good one: it takes that one.
+        // A key that can't be used while it waits, then a good button: it takes that one.
         b = before;
         p.start(2, 0, t);
         step();
-        CHECK(!press(pad, {2}) && p.state() == S::waiting && b == before);
-        press(pad, {});
+        CHECK(!p.press_key(0x24, "not that one", &b) && p.state() == S::waiting && b == before && p.message() == "not that one");
         CHECK(press(moza, {23}) && p.state() == S::idle && p.note().empty() && b.text(2) == "346E:0005/23 -");
         press(moza, {});
         // A new start, or cancel, forgets the note.
@@ -265,11 +262,6 @@ namespace
         moza.update(held({9}), 2010);
         CHECK(p.update(2010, devices, &binds) && binds.slot[kBoxAction][0] == (Bind{kMoza, 9}) && binds.slot[kConfirmAction][0].button == 0);
         CHECK(p.note() == "Button 9 was on Confirm, now moved to Box 1. Confirm has no button now.");
-        // v0.40.0: nothing is bound by default, on any wheel: no one gets another driver's buttons.
-        const Binds d = Binds::defaults();
-        CHECK(d == Binds{} && !d.uses(kMoza) && !d.uses(kG29));
-        for (int a = 0; a < kActions; ++a)
-            CHECK(d.text(a) == "- -");
         const Binds es = Binds::es_layout();
         for (int a = kWizardActions; a < kActions; ++a)
             CHECK(es.text(a) == "- -");
@@ -293,37 +285,299 @@ namespace
         CHECK(presses == 1);
     }
 
-    void pit()
+    // What presses do with this set, on one device: the directions, then "P" for the pit button.
+    std::string does(const Binds &binds, uint32_t device, int code)
     {
-        using R = PitPress::Result;
-        using W = PitPress::Wheel;
-        const W none, idle{true, true, false, false}, paddle{true, true, false, true}, own{true, true, true, false}, lost{true, false, false, false};
+        InputTrack t;
+        WheelButtons w;
+        t.update({}, 1);
+        w.update(t, binds.on(device));
+        InputState s;
+        if (code >= kHatCode)
+            s.hats[static_cast<size_t>(code - kHatCode) / 4] = 1u << (code - kHatCode) % 4;
+        else
+            s.buttons[static_cast<size_t>(code - 1)] = true;
+        t.update(s, 10);
+        const auto o = w.update(t, binds.on(device));
+        std::string out;
+        for (int d = 0; d < 4; ++d)
+            if ((o.menu >> d & 1) != 0)
+                out += "UDLR"[d];
+        for (size_t a = 0; a < kActions; ++a)
+            if (o.count[a] != 0)
+                out += "+" + std::string(kActionNames[a]);
+        return out + (o.pit ? "P" : "");
+    }
+
+    // v1.1.24: the D-pad for the four directions, and nothing else.
+    void starting()
+    {
+        const Binds d = Binds::starting();
+        CHECK(d.text(0) == "PAD/Up -" && d.text(1) == "PAD/Down -" && d.text(2) == "PAD/Left -" && d.text(3) == "PAD/Right -" && !d.has_pit());
+        for (int a = 4; a < kActions; ++a)
+            CHECK(d.text(a) == "- -");
+        for (const uint32_t device : {kPadDevice, kMoza, kG29, kBox})
+            for (int code = 1; code <= kMaxCodes; ++code)                    // B, and every other button: no pit press, no menu
+                CHECK(does(d, device, code) == (code >= kHatCode && code < kHatCode + 4 ? std::string(1, "UDLR"[code - kHatCode]) : ""));
+        for (int vk = 1; vk <= kMaxKeys; ++vk)
+            CHECK(does(d, kKeyDevice, vk).empty());
+    }
+
+    // Any button of anything, several devices at once; the starting one is gone when it is replaced, and stays when one is added.
+    void any_device()
+    {
+        InputTrack pad, wheel;
+        pad.update({}, 1);
+        wheel.update({}, 1);
+        const std::vector<BindPicker::Device> all = {{kPadDevice, &pad}, {kG29, &wheel}};
+        Binds b = Binds::starting();
+        BindPicker p;
+        uint64_t now = 100;
+        const auto pick = [&](int action, int slot, InputTrack &on, const InputState &s) {
+            p.start(action, slot, now);
+            p.update(now, all, &b);
+            on.update(s, now += 10);
+            const bool got = p.update(now, all, &b);
+            on.update({}, now += 10);
+            p.update(now, all, &b);
+            return got && !p.blocks();
+        };
+        InputState hat_down;
+        hat_down.hats[0] = kDPadBitDown;
+        CHECK(pick(kPitAction, 0, pad, held({kPadY})) && b.text(kPitAction) == "PAD/Y -" && does(b, kPadDevice, kPadY) == "P" && does(b, kPadDevice, kPadB).empty());
+        CHECK(pick(0, 0, pad, held({kPadRT})) && b.text(0) == "PAD/RT -" && does(b, kPadDevice, kHatCode).empty() && does(b, kG29, kHatCode).empty() && does(b, kPadDevice, kPadRT) == "U");
+        CHECK(pick(2, 1, wheel, held({9})) && b.text(2) == "PAD/Left 046D:C24F/9" && does(b, kG29, 9) == "L" && does(b, kG29, kHatCode + 2) == "L" && does(b, kPadDevice, kHatCode + 2) == "L");
+        // A wheel's own hat for something else: there it is only that, a gamepad's D-pad still moves the menu.
+        CHECK(pick(kPitAction, 1, wheel, hat_down) && b.text(kPitAction) == "PAD/Y 046D:C24F/H1Down" && does(b, kG29, kHatCode + 1) == "P" && does(b, kPadDevice, kHatCode + 1) == "D");
+        // The D-pad to another box: Right loses it.
+        InputState right;
+        right.hats[0] = kDPadBitRight;
+        CHECK(pick(kDamageAction, 0, pad, right) && b.text(3) == "- -" && p.note() == "D-pad Right was on Right, now moved to Repairs. Right has no button now.");
+        CHECK(does(b, kPadDevice, kHatCode + 3) == "+Repairs");
+        // Keys.
+        p.start(kConfirmAction, 0, now);
+        CHECK(p.press_key(0x74, nullptr, &b) && !p.blocks() && b.text(kConfirmAction) == "KEY/116 -" && does(b, kKeyDevice, 0x74) == "+Confirm" && does(b, kKeyDevice, 0x75).empty());
+        CHECK(!p.press_key(0x75, nullptr, &b));                              // nothing waits any more
+        Binds back;
+        for (int a = 0; a < kActions; ++a)
+            CHECK(back.set_text(a, b.text(a)));
+        CHECK(back == b);
+    }
+
+    // The custom release button on a pedal; the other axis of the wheel is never taken.
+    void pedal()
+    {
+        constexpr int kThrottle = kAxisCode + 4;
+        Binds b = Binds::starting();
+        BindPicker p;
+        InputTrack wheel;
+        wheel.update({}, 1);
+        const std::vector<BindPicker::Device> all = {{kMoza, &wheel, 1u << 4}};
+        p.start(kPitAction, 1, 10);
+        CHECK(!p.update(10, all, &b));
+        wheel.update(held({kAxisCode, kAxisCode + 1}), 20);
+        CHECK(!p.update(20, all, &b) && p.state() == BindPicker::State::waiting && p.message().empty());
+        wheel.update(held({kAxisCode, kAxisCode + 1, kThrottle}), 30);
+        CHECK(p.update(30, all, &b) && b.text(kPitAction) == "346E:0005/A3+ -" && b.old_text(kPitAction) == "- -" && button_label(b.slot[kPitAction][0]) == "Pedal Z");
+        CHECK(does(b, kMoza, kThrottle) == "P" && does(b, kMoza, kThrottle + 1).empty());
+        WheelButtons w;
+        w.update(wheel, b.on(kMoza));
+        wheel.update(held({}), 31);
+        wheel.update(held({kThrottle}), 32);
+        const WheelButtons::Out o = w.update(wheel, b.on(kMoza));
+        CHECK(o.pit && o.pit_code == kThrottle);
+        Binds back;
+        CHECK(back.set_text(kPitAction, b.text(kPitAction)) && back.slot[kPitAction] == b.slot[kPitAction] && back.set_text(kPitAction, "346E:0005/A8-") && back.text(kPitAction) == "346E:0005/A8- -");
+        for (const char *bad : {"346E:0005/A9+", "346E:0005/A0+", "346E:0005/A3", "346E:0005/A3x"})
+            CHECK(!back.set_text(kPitAction, bad));
+        CHECK(!back.set_text(0, "346E:0005/A3+") && !back.set_text(kDamageAction, "- 346E:0005/A3+"));   // only for the pit button
+        BindPicker other;                                    // and not picked for another box
+        other.start(kDamageAction, 0, 100);
+        CHECK(!other.update(100, all, &b));
+        wheel.update(held({kAxisCode}), 110);
+        wheel.update(held({kAxisCode, kThrottle}), 120);
+        CHECK(!other.update(120, all, &b) && other.state() == BindPicker::State::waiting && b.text(kDamageAction) == "- -");
+    }
+
+    // A pit press on a device without a name is still a press.
+    void nameless_device()
+    {
+        Binds b;
+        b.slot[kPitAction][0] = {kBox, 7};
+        CHECK(does(b, kBox, 7) == "P");
+        CHECK(!pressed_on("").empty() && pressed_on("") == "wheel" && pressed_on("R3 Racing Wheel") == "R3 Racing Wheel");
+    }
+
+    // Settings of v1.1 and older.
+    void from_old()
+    {
+        using There = std::array<bool, kActions>;
+        There all{}, none{};
+        all.fill(true);
+        Binds old;
+        CHECK(old.set_text(0, "346E:0005/5 -") && old.set_text(1, "346E:0005/7 1234:5678/3") && old.set_text(kPitAction, "346E:0005/12 -") && old.set_text(kDamageAction, "346E:0005/4 -"));
+        const Binds b = Binds::merged({}, none, old, all);
+        CHECK(b.text(0) == "346E:0005/5 PAD/Up" && b.text(1) == "346E:0005/7 1234:5678/3 PAD/Down" && b.text(2) == "PAD/Left -" && b.text(kPitAction) == "346E:0005/12 -" && b.text(kDamageAction) == "346E:0005/4 -");
+        CHECK(does(b, kMoza, 12) == "P" && does(b, kMoza, 5) == "U" && does(b, kMoza, kHatCode) == "U" && does(b, kPadDevice, kHatCode + 1) == "D" && does(b, kPadDevice, kPadB).empty());
+        for (int a = 0; a < kActions; ++a)
+            CHECK(b.old_text(a) == old.text(a));                             // an older version gets its own back
+        // An old set without a pit button gets none.
+        Binds no_pit = old;
+        no_pit.slot[kPitAction] = {};
+        CHECK(!Binds::merged({}, none, no_pit, all).has_pit());
+        // Saved by this version: the D-pad that was taken away stays away, and an empty set stays empty.
+        Binds mine = b;
+        mine.slot[0][1] = {};
+        Binds written;
+        for (int a = 0; a < kActions; ++a)
+            CHECK(written.set_text(a, mine.old_text(a)));
+        CHECK(Binds::merged(mine, all, written, all) == mine && Binds::merged({}, all, {}, all) == Binds{});
+        // Then v1.1 changed Up and the pit button: only those count from there.
+        CHECK(written.set_text(0, "346E:0005/9 -") && written.set_text(kPitAction, "346E:0005/10 -"));
+        const Binds again = Binds::merged(mine, all, written, all);
+        CHECK(again.text(0) == "346E:0005/9 PAD/Up" && again.text(kPitAction) == "346E:0005/10 -" && again.text(1) == mine.text(1));
+        Binds keys = mine;
+        CHECK(keys.set_text(2, "KEY/65 PAD/X") && keys.old_text(2) == "- -");
+        // v1.1 could bind an XInput gamepad of another maker by its DirectInput numbers.
+        Binds other;
+        const uint32_t f310 = 0x046DC21D;
+        CHECK(other.set_text(kPitAction, "046D:C21D/3 046D:C21D/12") && !other.adopt(f310, PadKind::other) && other.adopt(f310, PadKind::xinput) && other.text(kPitAction) == "PAD/X -");
+        CHECK(!other.adopt(f310, PadKind::xinput) && other.set_text(0, "054C:0CE6/2") && other.adopt(0x054C0CE6, PadKind::playstation) && other.text(0) == "PAD/A -");
+    }
+
+    void not_connected()
+    {
+        const std::vector<uint32_t> none, wheel{kMoza};
+        for (const int code : {5, kHatCode, kAxisCode + 4})  // a button, a hat and a pedal
+            CHECK(bind_gone({kMoza, code}, true, none) && bind_gone({kMoza, code}, true, {kBox}) && !bind_gone({kMoza, code}, false, wheel));
+        CHECK(bind_gone({kPadDevice, kPadB}, false, wheel) && !bind_gone({kPadDevice, kPadB}, true, none));
+        CHECK(!bind_gone({kPadDevice, kHatCode}, false, none) && !bind_gone({kKeyDevice, 116}, false, none) && !bind_gone({kKeyDevice, 130}, false, none) && !bind_gone({}, false, none));
+    }
+
+    // v1.1.26: a second button without a first one moves up; saved settings lose nothing, whichever version wrote them.
+    struct Ini
+    {
+        std::array<std::string, kActions> now, old;          // Buttons_, Bind_; "" = not there
+        Binds load() const
         {
-            PitPress p;                                      // only a gamepad: at once, as always
-            CHECK(p.update(1000, false, none) == R::none && p.update(1010, true, none) == R::gamepad && p.update(1020, true, none) == R::none);
-            CHECK(p.update(1030, false, none) == R::none && p.update(1040, true, none) == R::gamepad);
+            Binds a, b;
+            std::array<bool, kActions> is_a{}, is_b{};
+            for (int i = 0; i < kActions; ++i)
+            {
+                const auto k = static_cast<size_t>(i);
+                is_a[k] = !now[k].empty() && a.set_text(i, now[k]);
+                is_b[k] = !old[k].empty() && b.set_text(i, old[k]);
+            }
+            return Binds::merged(a, is_a, b, is_b);
         }
+        void save(const Binds &b)
         {
-            PitPress p;                                      // the gamepad, with the wheel connected: a moment later
-            CHECK(p.update(1000, true, idle) == R::none && p.update(1030, false, idle) == R::none && p.update(1060, false, idle) == R::gamepad && p.update(1070, false, idle) == R::none);
+            for (int i = 0; i < kActions; ++i)
+            {
+                now[static_cast<size_t>(i)] = b.text(i);
+                old[static_cast<size_t>(i)] = b.old_text(i);
+            }
         }
+    };
+    bool no_holes(const Binds &b)
+    {
+        for (const auto &p : b.slot)
+            if ((p[0].button == 0 && (p[1].button != 0 || p[2].button != 0)) || (p[1].button == 0 && p[2].button != 0))
+                return false;
+        return true;
+    }
+    void second_buttons()
+    {
+        const Bind pedal{kMoza, kAxisCode + 4};
+        for (const bool from_v11 : {true, false})
         {
-            PitPress p;                                      // the shift paddle, seen before, with or after the game's bit
-            CHECK(p.update(1000, true, paddle) == R::not_the_gamepad && p.update(1100, true, paddle) == R::none && p.update(1200, false, idle) == R::none);
-            CHECK(p.update(2000, true, idle) == R::none && p.update(2016, true, paddle) == R::not_the_gamepad);
-            for (uint64_t t = 2030; t < 2300; t += 10)
-                CHECK(p.update(t, t < 2100, idle) == R::none);
+            Ini ini;
+            ini.now.fill(from_v11 ? "" : "- -");
+            ini.old.fill("- -");
+            const auto set = [&](int a, const char *text) {
+                ini.old[static_cast<size_t>(a)] = text;
+                if (!from_v11)
+                    ini.now[static_cast<size_t>(a)] = text;
+            };
+            set(0, "346E:0005/5 1234:5678/3");               // both
+            set(1, "- 1234:5678/4");                         // only the second one
+            set(2, "346E:0005/8 -");
+            set(kDamageAction, "- 346E:0005/4");
+            set(kBoxAction, "- 346E:0005/21");
+            for (const char *pit : {"346E:0005/12 346E:0005/2", "- 346E:0005/2"})
+            {
+                set(kPitAction, pit);
+                const Binds b = ini.load();
+                CHECK(no_holes(b) && does(b, kMoza, 5) == "U" && does(b, kBox, 3) == "U" && does(b, kBox, 4) == "D" && does(b, kMoza, 8) == "L");
+                CHECK(b.on(kMoza)[kDamageAction][0] == 4 && b.on(kMoza)[kBoxAction][0] == 21 && does(b, kMoza, 2) == "P" && does(b, kMoza, 12) == (pit[0] == '-' ? "" : "P"));
+                CHECK(b.slot[kPitAction][pit[0] == '-' ? 0 : 1] == (Bind{kMoza, 2}));
+                if (from_v11)                                // the D-pad stays beside them, in the third place if both others are taken
+                    CHECK(b.text(0) == "346E:0005/5 1234:5678/3 PAD/Up" && does(b, kPadDevice, kHatCode + 1) == "D" && does(b, kPadDevice, kHatCode) == "U");
+                Ini again;                                   // saved and loaded, twice
+                again.save(b);
+                CHECK(again.load() == b);
+                again.save(again.load());
+                CHECK(again.load() == b);
+            }
         }
+        // v1.1.25 with gamepad buttons, a key and a pedal; its Bind_ lines only have what v1.1 can read.
+        Ini ini;
+        Binds v25;
+        v25.slot[0] = {Bind{}, Bind{kKeyDevice, 38}, Bind{kPadDevice, kHatCode}};
+        v25.slot[3] = {Bind{kPadDevice, kPadA}, Bind{kMoza, 6}};
+        v25.slot[kPitAction] = {Bind{}, pedal};
+        ini.save(v25);
+        Binds b = ini.load();
+        CHECK(no_holes(b) && b.text(0) == "KEY/38 PAD/Up" && b.text(3) == "PAD/A 346E:0005/6" && b.slot[kPitAction][0] == pedal && does(b, kMoza, pedal.button) == "P");
+        ini.save(b);
+        CHECK(ini.load() == b);
+        // The x: the next one moves up and keeps working.
+        b.slot[kPitAction] = {Bind{kMoza, 12}, pedal};
+        b.clear(kPitAction, 0);
+        CHECK(b.slot[kPitAction][0] == pedal && b.slot[kPitAction][1].button == 0 && does(b, kMoza, pedal.button) == "P" && does(b, kMoza, 12).empty());
+        b.slot[1] = {Bind{kMoza, 7}, Bind{kBox, 3}, Bind{kPadDevice, kHatCode + 1}};
+        b.clear(1, 1);
+        CHECK(b.text(1) == "346E:0005/7 PAD/Down");
+        b.clear(1, 0);
+        b.clear(1, 0);
+        CHECK(b.text(1) == "- -");
+    }
+
+    void pads()
+    {
+        CHECK(pad_kind(0x045E, 0x028E, "\\\\?\\hid#vid_045e&pid_028e&ig_00#8") == PadKind::xinput && pad_kind(0x28DE, 0x11FF, "") == PadKind::xinput);
+        CHECK(pad_kind(0x054C, 0x0CE6, "") == PadKind::playstation && pad_kind(0x346E, 5, "\\\\?\\hid#vid_346e") == PadKind::other);
+        CHECK(pad_name(kPadA, PadNames::playstation) == "Cross" && pad_name(kPadB, PadNames::playstation) == "Circle" && pad_name(kPadX, PadNames::playstation) == "Square");
+        CHECK(pad_name(kPadY, PadNames::playstation) == "Triangle" && pad_name(kPadLB, PadNames::playstation) == "L1" && pad_name(kPadRT, PadNames::playstation) == "R2");
+        CHECK(pad_name(kPadB, PadNames::xbox) == "B" && pad_name(kPadB, PadNames::both) == "B / Circle" && pad_name(kHatCode, PadNames::both) == "D-pad Up");
+        CHECK(key_name(0x74) == "Key F5" && key_name('A') == "Key A" && key_name(0xBA, 0xC6) == "Key \xC3\x86" && key_name(0x20) == "Key Space" && key_name(0x61) == "Key Num 1");
+        CHECK(!key_usable(0x1B) && !key_usable(1) && !key_usable(2) && !key_usable(0x5B) && key_usable(0x74) && key_usable(0x20));
+        for (int c = 1; c <= kPadButtons; ++c)
         {
-            PitPress p;                                      // button 36 of the wheel, the game has no bit for it
-            CHECK(p.update(1000, false, own) == R::wheel && p.update(1010, false, idle) == R::none);
-            // A pit button below 33 also comes from the game: still one press.
-            CHECK(p.update(2000, true, own) == R::wheel && p.update(2010, true, idle) == R::none && p.update(2100, true, idle) == R::none);
+            CHECK(pad_code_of_token(pad_token(c)) == c);
+            CHECK(pad_from_playstation(held({playstation_button(c)})) == held({c}));
         }
+        CHECK(pad_token(kPadButtons + 1) == nullptr && playstation_button(kPadA) == 2 && playstation_button(kPadB) == 3);
+        CHECK(pad_from_xinput(0x2000, 0, 0, {}) == held({kPadB}) && pad_from_xinput(1, 0, 0, {}).down(kHatCode) && xinput_bit(kPadB) == 0x2000 && xinput_bit(kHatCode + 3) == 8 && xinput_bit(kPadLT) == 0);
+        const InputState down = pad_from_xinput(0, 64, 63, {});              // a trigger that rests on the edge is one press
+        CHECK(down == held({kPadLT}) && pad_from_xinput(0, 41, 0, down) == down && pad_from_xinput(0, 39, 0, down) == InputState{});
+        // The same controller twice (XInput and DirectInput, or Steam's and the real one) is one press.
+        InputTrack t;
+        WheelButtons w;
+        Binds b;
+        b.slot[kConfirmAction][0] = {kPadDevice, kPadA};
+        const DeviceButtons on = b.on(kPadDevice);
+        const InputState xinput = pad_from_xinput(0x1000, 0, 0, {}), direct = pad_from_playstation(held({2}));
+        uint32_t presses = 0;
+        uint64_t now = 0;
+        for (const InputState &s : {InputState{}, xinput, both_of(xinput, direct), both_of({}, direct), InputState{}})
         {
-            PitPress p;                                      // the wheel does not answer: better no press than a paddle
-            CHECK(p.update(1000, true, lost) == R::none && p.update(1060, true, lost) == R::wheel_unknown && p.update(1070, true, lost) == R::none);
+            t.update(s, ++now);
+            presses += w.update(t, on).count[kConfirmAction];
         }
+        CHECK(presses == 1);
+        FreshHold f;                                                         // held when it was plugged in
+        CHECK(f.update(held({1, 2})) == InputState{} && f.update(held({1, 3})) == held({3}) && f.update({}) == InputState{} && f.update(held({1})) == held({1}));
     }
 }
 
@@ -376,21 +630,22 @@ namespace
         now.slot[pitmod::kBoxAction][0] = {moza, 20};
         now.slot[pitmod::kMoveRightAction][0] = {moza, 6};
         const pitmod::Binds r = now.reset(got);
-        CHECK(r.slot[0] == got.slot[0] && r.slot[3] == got.slot[3] && r.slot[pitmod::kPitAction] == got.slot[pitmod::kPitAction]);
+        CHECK(r.slot[0][0] == got.slot[0][0] && r.slot[3][0] == got.slot[3][0] && r.slot[pitmod::kPitAction][0] == got.slot[pitmod::kPitAction][1]);
         CHECK(r.slot[pitmod::kConfirmAction][0].button == 0 && r.slot[pitmod::kBoxAction][0].button == 0 && r.slot[pitmod::kMoveRightAction][0].button == 0);
+        CHECK(r.text(0) == "346E:0005/5 PAD/Up" && r.text(2) == "PAD/Left 346E:0005/8" && does(r, kPadDevice, kPadB).empty());
         // Nothing remembered: the cross goes back to the D-pad, the pit button stays.
         pitmod::Binds with_pit = es;
         with_pit.slot[pitmod::kDamageAction][0] = {moza, 15};
         with_pit.slot[pitmod::kConfirmAction][0] = {moza, 14};
         const pitmod::Binds kept = with_pit.reset(pitmod::Binds{});
-        CHECK(kept.slot[0][0].button == 0 && kept.slot[3][0].button == 0 && kept.slot[pitmod::kConfirmAction][0].button == 0);
+        CHECK(kept.text(0) == "PAD/Up -" && kept.text(3) == "PAD/Right -" && kept.slot[pitmod::kConfirmAction][0].button == 0);
         CHECK(kept.slot[pitmod::kPitAction] == es.slot[pitmod::kPitAction]);
         // v1.1.0: Auto damage keeps its button in a reset, unless the menu gets that one back.
         CHECK(kept.slot[pitmod::kDamageAction][0] == (pitmod::Bind{moza, 15}));
         now.slot[pitmod::kDamageAction][0] = got.slot[pitmod::kPitAction][1];
         CHECK(now.reset(got).slot[pitmod::kDamageAction][0].button == 0 && now.reset(got).has_pit());
-        // Nothing remembered and no pit button: all empty (the tab then says "Set your pit button").
-        CHECK(pitmod::Binds{}.reset(pitmod::Binds{}) == pitmod::Binds{} && !pitmod::Binds{}.reset(pitmod::Binds{}).has_pit());
+        // Nothing remembered and no pit button: the D-pad, never a pit button.
+        CHECK(pitmod::Binds{}.reset(pitmod::Binds{}) == pitmod::Binds::starting() && pitmod::Binds::starting().reset(pitmod::Binds{}) == pitmod::Binds::starting());
     }
 }
 
@@ -403,7 +658,14 @@ int main()
     buttons();
     knob_and_boxes();
     one_press();
-    pit();
+    starting();
+    any_device();
+    nameless_device();
+    pedal();
+    second_buttons();
+    not_connected();
+    from_old();
+    pads();
     std::printf("wheel_layout: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

@@ -2,6 +2,8 @@
 // logs state changes to EasyPit.log, feeds the recorder and draws the debug panel.
 #pragma once
 
+namespace reshade::api { struct effect_runtime; }
+
 namespace pitmod::monitor
 {
     void init();      // after log::open
@@ -10,5 +12,6 @@ namespace pitmod::monitor
     void runtime_destroyed();      // the last one gone: the timer stops (ReShade may unload us next)
     void on_frame();               // reshade_overlay event: read + guard + log + record + panel
     void overlay_closed();         // the ReShade overlay was closed: no mouse any more
-    void draw_settings_tab();      // ReShade overlay "Add-ons" tab content
+    void overlay_open(const void *runtime, bool open);   // the same, of each runtime; also false when it is gone
+    void draw_settings_tab(reshade::api::effect_runtime *runtime);      // ReShade overlay "Add-ons" tab content
 }

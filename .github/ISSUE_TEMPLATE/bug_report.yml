@@ -11,7 +11,7 @@ body:
     attributes:
       label: EasyPit version
       description: Shown in the game under Home > Add-ons > EasyPit
-      placeholder: e.g. 1.1.0
+      placeholder: e.g. 1.2.0
     validations: { required: true }
   - type: input
     id: gameversion

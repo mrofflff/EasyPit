@@ -71,6 +71,14 @@ namespace
         return S_OK;
     }
 
+    DWORD g_type = DI8DEVTYPE_DRIVING;
+    HRESULT STDMETHODCALLTYPE fake_capabilities(Fake *, DIDEVCAPS *c)
+    {
+        hook::stats();               // the same
+        c->dwDevType = g_type;
+        return S_OK;
+    }
+
     void *g_vtable[32] = {};
     Fake wheel() { Fake f{}; f.vtable = g_vtable; f.result = S_OK; return f; }
 
@@ -136,6 +144,61 @@ namespace
         poll(f, 9000);
         CHECK(hook::raw_mask(now()) != 0 && hook::raw_mask(now() + hook::kStaleMs + 1) == 0);   // not read any more
         poll(f, kPovCentred);
+    }
+
+    // v1.1.24: the keys that move our menu, in the game's own reads (AMS2 takes events, and the state only now and then).
+    void picked_keys()
+    {
+        const auto event = [](Fake &f, DWORD key, bool down) {
+            f.events[0] = {key, down ? 0x80u : 0u, 1, 1, 0};
+            f.event_count = 1;
+            DIDEVICEOBJECTDATA e[4];
+            DWORD n = 4;
+            CHECK(events(f, e, &n) == S_OK && n == 1 && e[0].dwOfs == key);
+            return e[0].dwData == 0x80;
+        };
+        hook::Masks m;
+        m.keys[30] = m.keys_damage[31] = true;                               // A, and S for Repairs
+        hook::set_masks(m);
+        g_type = DI8DEVTYPE_KEYBOARD;
+        Fake f = wheel();
+        hook::set_filtering(false, now(), false, false);
+        CHECK(event(f, 30, true) && hook::stats().keyboard);                 // our menu is closed: the game's
+        event(f, 30, false);
+        hook::set_filtering(false, now(), true, false);
+        CHECK(!event(f, 30, true) && event(f, 31, true) && event(f, 32, true));   // no other key
+        uint8_t out[256];
+        f.state[30] = f.state[31] = f.state[32] = 0x80;
+        CHECK(read(f, 256, out) == S_OK && out[30] == 0 && out[31] == 0x80 && out[32] == 0x80 && out[0] == 0);
+        hook::set_filtering(false, now(), false, false);
+        CHECK(!event(f, 30, true));                                          // held from the menu
+        event(f, 30, false);
+        event(f, 31, false);
+        CHECK(event(f, 30, true));
+        event(f, 30, false);
+        hook::set_filtering(false, now(), false, true);                      // the repair box shows
+        CHECK(event(f, 30, true) && !event(f, 31, true));
+        event(f, 30, false);
+        event(f, 31, false);
+        hook::set_filtering(false, now() - hook::kStaleMs - 50, true, true);
+        CHECK(event(f, 30, true) && event(f, 31, true));                     // we stopped calling
+        event(f, 30, false);
+        event(f, 31, false);
+        // Something else that sends the same numbers is left alone.
+        g_type = DI8DEVTYPE_DRIVING;
+        Fake other = wheel();
+        hook::set_filtering(false, now(), true, true);
+        CHECK(event(other, 30, true) && event(other, 31, true));
+        // Only the directions that are ours.
+        m = {};
+        m.other_hats = pitmod::kDPadBitUp;
+        hook::set_masks(m);
+        Fake w = wheel();
+        hook::set_filtering(true, now());
+        CHECK(poll(w, 0) == kPovCentred && poll(w, kPovCentred) == kPovCentred && poll(w, 9000) == 9000);
+        poll(w, kPovCentred);
+        hook::set_masks({});
+        hook::set_filtering(false, now());
     }
 
     void fake_keyboard()
@@ -481,6 +544,7 @@ namespace
 int main()
 {
     pitmod::build_guard::force_mode_for_test(pitmod::build_guard::Mode::full);   // the hooks only go in on a known game version
+    g_vtable[3] = reinterpret_cast<void *>(&fake_capabilities);
     g_vtable[5] = reinterpret_cast<void *>(&fake_property);
     g_vtable[9] = reinterpret_cast<void *>(&fake_state);
     g_vtable[10] = reinterpret_cast<void *>(&fake_data);
@@ -493,6 +557,7 @@ int main()
     CHECK(hook::patch_device(&f) && hook::stats().tables >= 2 && g_vtable[9] != reinterpret_cast<void *>(&fake_state));
     fake_wheel();
     fake_keyboard();
+    picked_keys();
     own_format();
     wheel_buttons();
     gamepad(image);

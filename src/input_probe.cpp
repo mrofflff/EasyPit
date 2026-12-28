@@ -5,8 +5,11 @@
 #include <unknwn.h>
 #include <dinput.h>
 #include <process.h>
+#include <xinput.h>
 
+#include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -28,15 +31,21 @@ namespace
         IDirectInputDevice8W *device = nullptr;
         uint64_t acquire_at = 0;
         bool told = false;                   // that it can't be connected
+        pitmod::FreshHold fresh;             // of a PlayStation controller
+        pitmod::AxisButtons axes;
+        bool steers = false;                 // a wheel: its X axis is the steering
     };
 
     // Between the threads. g_mutex is only held to swap or copy the view, never during a call of DirectInput.
-    std::atomic<bool> g_stop{false}, g_failed{false}, g_rescan{true}, g_log_presses{false}, g_fresh{false};
+    std::atomic<bool> g_stop{false}, g_failed{false}, g_no_thread{false}, g_keys_allowed{false}, g_rescan{true}, g_log_presses{false}, g_fresh{false};
     std::atomic<uint64_t> g_wanted_at{0}, g_step_at{0};
     std::atomic<const char *> g_step{""};
     std::mutex g_mutex;
     std::mutex g_calls;                      // held by our thread during all calls of DirectInput, see try_quiet
     pitmod::input_probe::View g_shared;
+    std::vector<int> g_key_list;             // also under g_mutex
+    std::vector<std::pair<uint32_t, int>> g_pedal_list;   // too: device and code
+    bool g_pick_any_pedal = false;           // too
 
     // Of the overlay thread.
     HANDLE g_thread = nullptr;
@@ -48,6 +57,22 @@ namespace
     uint64_t g_count_at = 0;
     std::vector<Pad> g_pads;                 // the same order as g_handles
     std::vector<Handle> g_handles;
+    using XInputFn = DWORD(WINAPI *)(DWORD, XINPUT_STATE *);
+    XInputFn g_xinput = nullptr;
+    bool g_xinput_asked = false;
+    struct XPad
+    {
+        bool there = false;
+        uint64_t look_at = 0;                // asking for one that is not there takes long, so not every time
+        pitmod::InputState raw;
+        pitmod::FreshHold fresh;
+    };
+    XPad g_xpads[XUSER_MAX_COUNT];
+    Pad g_gamepad;
+    pitmod::InputTrack g_keys;
+    std::vector<std::pair<uint32_t, int>> g_pedals;   // copies of the two above
+    bool g_pick_pedal = false;
+    bool g_playstation_here = false, g_xbox_here = false;
 
     // Around calls that may take long, so that the overlay can tell what is not finished.
     struct Step
@@ -78,7 +103,7 @@ namespace
         {
             g_input = nullptr;
             g_failed = true;
-            pitmod::log::line("Input: OFF, DirectInput could not be used (0x%08lX)", static_cast<unsigned long>(hr));
+            pitmod::log::line("Input: DirectInput could not be used (0x%08lX), only XInput and keys", static_cast<unsigned long>(hr));
         }
         return g_input != nullptr;
     }
@@ -104,9 +129,21 @@ namespace
         p.name = utf8(d.tszInstanceName);
         p.vid = LOWORD(d.guidProduct.Data1);
         p.pid = HIWORD(d.guidProduct.Data1);
+        p.kind = pitmod::pad_kind(p.vid, p.pid, "");
         DIDEVCAPS caps = {};
         caps.dwSize = sizeof(caps);
         HRESULT hr = g_input->CreateDevice(d.guidInstance, &h.device, nullptr);
+        if (SUCCEEDED(hr))
+        {
+            DIPROPGUIDANDPATH path = {};
+            path.diph.dwSize = sizeof(path);
+            path.diph.dwHeaderSize = sizeof(path.diph);
+            path.diph.dwHow = DIPH_DEVICE;
+            if (SUCCEEDED(h.device->GetProperty(DIPROP_GUIDANDPATH, &path.diph)))
+                p.kind = pitmod::pad_kind(p.vid, p.pid, utf8(path.wszPath));
+            if (p.kind == pitmod::PadKind::xinput && g_xinput == nullptr)
+                p.kind = pitmod::PadKind::other;     // no XInput: better its plain numbers than nothing
+        }
         if (SUCCEEDED(hr))
             hr = h.device->SetDataFormat(&c_dfDIJoystick2);
         if (SUCCEEDED(hr))
@@ -121,6 +158,47 @@ namespace
         }
         p.buttons = static_cast<int>(caps.dwButtons);
         p.hats = static_cast<int>(caps.dwPOVs);
+        h.steers = GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_DRIVING;
+        if (p.kind == pitmod::PadKind::xinput)
+            let_go(h);                               // listed, but read with XInput
+    }
+
+    void find_xinput()
+    {
+        if (g_xinput_asked)
+            return;
+        g_xinput_asked = true;
+        HMODULE module = GetModuleHandleW(L"xinput9_1_0.dll");   // the one the game uses
+        if (module == nullptr)
+            module = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (module != nullptr)
+            g_xinput = reinterpret_cast<XInputFn>(reinterpret_cast<void *>(GetProcAddress(module, "XInputGetState")));
+        if (g_xinput == nullptr)
+            pitmod::log::line("Input: XInput could not be used");
+    }
+
+    // Which names the gamepad's buttons get. Steam shows a PlayStation controller as an Xbox one, but Windows still lists the real one.
+    void look_at_brands()
+    {
+        g_playstation_here = false;
+        g_xbox_here = false;
+        UINT n = 0;
+        if (GetRawInputDeviceList(nullptr, &n, sizeof(RAWINPUTDEVICELIST)) == static_cast<UINT>(-1) || n == 0)
+            return;
+        std::vector<RAWINPUTDEVICELIST> all(n);
+        const UINT got = GetRawInputDeviceList(all.data(), &n, sizeof(RAWINPUTDEVICELIST));
+        if (got == static_cast<UINT>(-1))
+            return;
+        for (UINT i = 0; i < got; ++i)
+        {
+            RID_DEVICE_INFO info = {};
+            info.cbSize = sizeof(info);
+            UINT size = sizeof(info);
+            if (all[i].dwType != RIM_TYPEHID || GetRawInputDeviceInfoW(all[i].hDevice, RIDI_DEVICEINFO, &info, &size) == static_cast<UINT>(-1))
+                continue;
+            g_playstation_here = g_playstation_here || pitmod::is_playstation(static_cast<uint16_t>(info.hid.dwVendorId), static_cast<uint16_t>(info.hid.dwProductId));
+            g_xbox_here = g_xbox_here || (info.hid.dwVendorId == 0x045E && info.hid.usUsagePage == 1 && info.hid.usUsage == 5);
+        }
     }
 
     // Devices that are still there and answer are kept as they are.
@@ -139,7 +217,7 @@ namespace
             size_t i = 0;
             while (i < g_handles.size() && std::memcmp(&g_handles[i].id, &d.guidInstance, sizeof(GUID)) != 0)
                 ++i;
-            if (i < g_handles.size() && g_handles[i].device != nullptr && g_pads[i].ok)
+            if (i < g_handles.size() && g_pads[i].ok && (g_handles[i].device != nullptr || g_pads[i].kind == pitmod::PadKind::xinput))
             {
                 handles.push_back(g_handles[i]);
                 pads.push_back(g_pads[i]);
@@ -159,7 +237,8 @@ namespace
         QueryPerformanceCounter(&b);
         pitmod::log::line("Input: %zu device(s), looked in %.1f ms", g_pads.size(), 1000.0 * static_cast<double>(b.QuadPart - a.QuadPart) / static_cast<double>(f.QuadPart));
         for (const Pad &p : g_pads)
-            pitmod::log::line("Input: %s (%04X:%04X), %d buttons, %d hats", p.name.c_str(), p.vid, p.pid, p.buttons, p.hats);
+            pitmod::log::line("Input: %s (%04X:%04X), %d buttons, %d hats%s", p.name.c_str(), p.vid, p.pid, p.buttons, p.hats,
+                p.kind == pitmod::PadKind::xinput ? ", read with XInput" : p.kind == pitmod::PadKind::playstation ? ", a PlayStation controller" : "");
     }
 
     void read(Handle &h, Pad &p, uint64_t now, bool log_presses)
@@ -189,6 +268,10 @@ namespace
                 pitmod::log::line("Input: %s does not answer any more (0x%08lX)", p.name.c_str(), static_cast<unsigned long>(hr));
             p.ok = false;
             p.track.reset();
+            p.pedals = 0;
+            p.let_go_at = {};
+            h.fresh.reset();
+            h.axes.reset();
             return;
         }
         if (!p.ok)
@@ -197,7 +280,20 @@ namespace
         uint32_t pov[pitmod::kMaxHats];
         static_assert(sizeof(pov) == sizeof(s.rgdwPOV) && sizeof(s.rgbButtons) == pitmod::kMaxButtons);
         std::memcpy(pov, s.rgdwPOV, sizeof(pov));
-        for ([[maybe_unused]] const std::string &change : p.track.update(pitmod::InputState::from_raw(s.rgbButtons, pov, p.buttons, p.hats), now))
+        pitmod::InputState state = pitmod::InputState::from_raw(s.rgbButtons, pov, p.buttons, p.hats);
+        if (p.kind == pitmod::PadKind::other)
+        {
+            const std::array<int32_t, pitmod::kMaxAxes> value = {h.steers ? 32767 : s.lX, s.lY, s.lZ, s.lRx, s.lRy, s.lRz, s.rglSlider[0], s.rglSlider[1]};
+            // DirectInput hands over the whole device at once; only the picked pedals are looked at, and all of them only while picking one.
+            uint32_t axes = g_pick_pedal ? pitmod::AxisButtons::kAll : 0;
+            for (const auto &[id, code] : g_pedals)
+                if (id == (static_cast<uint32_t>(p.vid) << 16 | p.pid))
+                    axes |= 1u << ((code - pitmod::kAxisCode) / 2);
+            h.axes.update(value, axes, now, &state);
+            p.pedals = h.axes.pickable();
+            p.let_go_at = h.axes.let_go_at();
+        }
+        for ([[maybe_unused]] const std::string &change : p.track.update(state, now))
             if (log_presses)
                 PITMOD_DLOG("Input: %s: %s", p.name.c_str(), change.c_str());
     }
@@ -215,9 +311,92 @@ namespace
             }
         }
         if (g_rescan.exchange(false))
-            scan();
+        {
+            look_at_brands();
+            for (XPad &x : g_xpads)
+                x.look_at = 0;
+            if (g_input != nullptr)
+                scan();
+        }
         for (size_t i = 0; i < g_pads.size(); ++i)
             read(g_handles[i], g_pads[i], now, log_presses);
+    }
+
+    // All XInput and PlayStation controllers together.
+    void read_gamepads(uint64_t now, bool log_presses)
+    {
+        pitmod::InputState all;
+        bool xinput = false, any = false;
+        for (DWORD i = 0; i < XUSER_MAX_COUNT && g_xinput != nullptr; ++i)
+        {
+            XPad &x = g_xpads[i];
+            if (!x.there && now < x.look_at)
+                continue;
+            XINPUT_STATE s = {};
+            if (g_xinput(i, &s) != ERROR_SUCCESS)
+            {
+                x = XPad{};
+                x.look_at = now + kCountEveryMs;
+                continue;
+            }
+            x.there = xinput = true;
+            x.raw = pitmod::pad_from_xinput(s.Gamepad.wButtons, s.Gamepad.bLeftTrigger, s.Gamepad.bRightTrigger, x.raw);
+            all = pitmod::both_of(all, x.fresh.update(x.raw));
+        }
+        any = xinput;
+        for (size_t i = 0; i < g_pads.size(); ++i)
+        {
+            if (g_pads[i].kind == pitmod::PadKind::xinput)
+                g_pads[i].ok = xinput;
+            else if (g_pads[i].kind == pitmod::PadKind::playstation && g_pads[i].ok)
+            {
+                any = true;
+                all = pitmod::both_of(all, g_handles[i].fresh.update(pitmod::pad_from_playstation(g_pads[i].track.state())));
+            }
+        }
+        if (g_gamepad.ok != any)
+            pitmod::log::line("Input: gamepad %s", any ? "answers" : "gone");
+        g_gamepad.ok = any;
+        g_gamepad.name = "Gamepad";
+        for ([[maybe_unused]] const std::string &change : g_gamepad.track.update(all, now))
+            if (log_presses)
+                PITMOD_DLOG("Input: gamepad (A 1, B 2, X 3, Y 4, ...): %s", change.c_str());
+    }
+
+    void read_keys(uint64_t now)
+    {
+        static std::vector<int> keys;
+        {
+            const std::lock_guard<std::mutex> lock(g_mutex);
+            keys = g_key_list;
+        }
+        DWORD front = 0;
+        if (!keys.empty() && g_keys_allowed)
+            GetWindowThreadProcessId(GetForegroundWindow(), &front);
+        if (front != GetCurrentProcessId())
+        {
+            g_keys.reset();                          // what is held when we may look again is no press
+            return;
+        }
+        pitmod::InputState s;
+        for (const int vk : keys)
+            s.buttons[static_cast<size_t>(vk - 1)] = (GetAsyncKeyState(vk) & 0x8000) != 0;
+        g_keys.update(s, now);
+    }
+
+    void forget_presses()
+    {
+        for (Pad &p : g_pads)
+            p.track.reset();
+        for (Handle &h : g_handles)
+        {
+            h.fresh.reset();
+            h.axes.reset();
+        }
+        for (XPad &x : g_xpads)
+            x = XPad{};
+        g_gamepad.track.reset();
+        g_keys.reset();
     }
 
     void close()
@@ -228,6 +407,8 @@ namespace
             let_go(h);
         g_handles.clear();
         g_pads.clear();
+        forget_presses();
+        g_gamepad = {};
         if (g_input != nullptr)
             g_input->Release();
         g_input = nullptr;
@@ -236,7 +417,9 @@ namespace
 
     void publish(bool looked)
     {
-        pitmod::input_probe::View v{looked, GetTickCount64(), g_pads};
+        using pitmod::PadNames;
+        const PadNames names = g_playstation_here == g_xbox_here ? PadNames::both : g_xbox_here ? PadNames::xbox : PadNames::playstation;
+        pitmod::input_probe::View v{looked, GetTickCount64(), g_pads, g_gamepad, g_keys, names};
         const std::lock_guard<std::mutex> lock(g_mutex);
         std::swap(g_shared, v);
         g_fresh = true;
@@ -254,8 +437,7 @@ namespace
             {
                 if (!idle)
                 {
-                    for (Pad &p : g_pads)
-                        p.track.reset();
+                    forget_presses();
                     publish(true);
                 }
                 idle = true;
@@ -264,11 +446,18 @@ namespace
             }
             idle = false;
             {
+                const std::lock_guard<std::mutex> lock(g_mutex);
+                g_pedals = g_pedal_list;
+                g_pick_pedal = g_pick_any_pedal;
+            }
+            {
                 const std::lock_guard<std::mutex> calls(g_calls);
-                if (!open_input())
-                    break;
+                find_xinput();
+                open_input();
                 look(now, g_log_presses);
             }
+            read_gamepads(now, g_log_presses);
+            read_keys(now);
             publish(true);
             Sleep(kReadEveryMs);
         }
@@ -294,16 +483,61 @@ void pitmod::input_probe::want(uint64_t now, bool log_presses)
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
-    if (g_thread != nullptr || g_failed)
+    if (g_thread != nullptr || g_no_thread)
         return;
     g_stop = false;
     g_thread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, &work, nullptr, 0, nullptr));
     if (g_thread == nullptr)
     {
-        g_failed = true;
+        g_failed = g_no_thread = true;
         log::line("Input: OFF, no thread for it");
     }
 }
+
+void pitmod::input_probe::set_keys(const std::vector<int> &keys, bool allowed)
+{
+    g_keys_allowed = allowed;
+    static std::vector<int> last;            // of the overlay thread
+    if (keys == last)
+        return;
+    last = keys;
+    const std::lock_guard<std::mutex> lock(g_mutex);
+    g_key_list = keys;
+}
+
+void pitmod::input_probe::set_pedals(const std::vector<std::pair<uint32_t, int>> &picked, bool picking)
+{
+    const std::lock_guard<std::mutex> lock(g_mutex);
+    g_pedal_list = picked;
+    g_pick_any_pedal = picking;
+}
+
+std::vector<int> pitmod::input_probe::game_key_numbers(int vk)
+{
+    switch (vk)
+    {
+    case VK_SHIFT: return {DIK_LSHIFT, DIK_RSHIFT};
+    case VK_CONTROL: return {DIK_LCONTROL, DIK_RCONTROL};
+    case VK_MENU: return {DIK_LMENU, DIK_RMENU};
+    case VK_RSHIFT: return {DIK_RSHIFT};
+    case VK_RCONTROL: return {DIK_RCONTROL};
+    case VK_RMENU: return {DIK_RMENU};
+    case VK_RETURN: return {DIK_RETURN, DIK_NUMPADENTER};
+    case VK_PAUSE: return {DIK_PAUSE};
+    case VK_NUMLOCK: return {DIK_NUMLOCK};
+    case VK_SNAPSHOT: return {DIK_SYSRQ};
+    case VK_DIVIDE: return {DIK_DIVIDE};
+    case VK_APPS: return {DIK_APPS};
+    default: break;
+    }
+    const UINT code = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC) & 0x7F;
+    if (code == 0)
+        return {};
+    const bool extended = vk >= VK_PRIOR && vk <= VK_DELETE;     // the arrows and the block above them
+    return {static_cast<int>(extended ? code | 0x80 : code)};
+}
+
+uint32_t pitmod::input_probe::key_letter(int vk) { return MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_CHAR) & 0xFFFF; }
 
 bool pitmod::input_probe::stop(uint32_t wait_ms)
 {
@@ -349,5 +583,7 @@ std::string pitmod::input_probe::held_line(uint64_t now)
         if (const InputState gone = p.track.let_go(now); gone.any())
             text += " (just let go: " + held_text(gone) + ")";
     }
+    if (const Pad &g = view().gamepad; g.ok)
+        text += (text.empty() ? "" : " | ") + g.name + ": " + held_text(g.track.state());
     return text.empty() ? "no devices" : text;
 }

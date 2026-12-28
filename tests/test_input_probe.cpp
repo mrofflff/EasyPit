@@ -94,6 +94,126 @@ namespace
         CHECK(t.presses(9) == 2 && t.presses(128) == 1 && t.presses(1) == 0);
     }
 
+    // A pedal is a button, whichever end it rests at; steering is not.
+    struct Pedals
+    {
+        AxisButtons a;
+        std::array<int32_t, kMaxAxes> v{};
+        uint32_t axes = AxisButtons::kAll;
+        uint64_t now = 1000;
+        InputState s;
+        InputTrack t;
+        void look()
+        {
+            now += 4;
+            s = {};
+            a.update(v, axes, now, &s);
+            t.update(s, now);
+        }
+        void run(int ms) { for (int i = 0; i < ms; i += 4) look(); }
+        void move(size_t axis, int to) { while (v[axis] != to) { v[axis] += std::clamp(to - v[axis], -2000, 2000); look(); } }
+        uint32_t way(int axis) const { return a.pickable() >> (axis * 2) & 3; }
+    };
+    constexpr int up_of(int axis) { return kAxisCode + axis * 2; }
+    constexpr int down_of(int axis) { return kAxisCode + axis * 2 + 1; }
+
+    void pedals()
+    {
+        Pedals p;
+        p.v = {33000, 300, 65535, 0, 0, 0, 0, 0};            // the wheel, a pedal, one the other way round
+        p.look();
+        CHECK(p.way(0) == 0 && p.way(1) == 1 && p.way(2) == 2 && p.t.state() == InputState{});
+        for (int i = 0; i < 200; ++i)                        // noise
+        {
+            p.v[1] = 300 + i * 37 % 900;
+            p.v[0] = 33000 + i * 53 % 1200;
+            p.look();
+        }
+        CHECK(p.t.presses(up_of(1)) == 0 && p.t.presses(up_of(0)) == 0);
+        p.move(1, 30000);                                    // less than half: nothing
+        CHECK(!p.s.down(up_of(1)));
+        p.move(1, 65535);
+        p.move(2, 0);
+        p.run(5000);
+        CHECK(p.s.down(up_of(1)) && p.s.down(down_of(2)) && p.t.presses(up_of(1)) == 1 && p.t.presses(down_of(2)) == 1 && p.way(1) == 1 && p.way(2) == 2);
+        for (int i = 0; i < 20; ++i)                         // on the edge it does not flicker
+        {
+            p.move(1, 30000);
+            p.move(1, 36000);
+        }
+        CHECK(p.t.presses(up_of(1)) == 1);
+        p.move(1, 0);
+        CHECK(!p.s.down(up_of(1)));
+        p.move(0, 65535);                                    // full lock
+        CHECK(p.way(0) == 0);
+        CHECK(held_text(p.s) == "nothing" && input_changes({}, p.s).empty());    // never in the log
+    }
+
+    // Held when the reading starts or the car stops: only after it was let go.
+    void pedal_held()
+    {
+        Pedals p;
+        p.v[1] = 60000;
+        p.run(100);
+        CHECK(!p.s.down(up_of(1)));
+        p.move(1, 0);
+        p.move(1, 60000);
+        CHECK(p.s.down(up_of(1)) && p.t.presses(up_of(1)) == 1);
+        const uint64_t stopped = p.now;
+        const auto counts = [&] { return pedal_counts(stopped, p.a.let_go_at()[2]); };
+        p.run(500);
+        CHECK(!counts());
+        p.move(1, 25000);                                    // lifted, not let go, and down again
+        p.move(1, 60000);
+        CHECK(!counts());
+        p.move(1, 0);
+        p.move(1, 60000);
+        CHECK(counts() && !pedal_counts(0, p.now));
+        // The device is gone and comes back with the foot on it: no press.
+        const uint32_t before = p.t.presses(up_of(1));
+        p.a.reset();
+        p.t.reset();
+        p.run(100);
+        CHECK(before == 2 && p.t.presses(up_of(1)) == 0 && !p.s.down(up_of(1)) && p.a.let_go_at()[2] == 0);
+        // Only what is asked for is looked at.
+        p.move(1, 0);
+        p.axes = 1u << 1;
+        p.move(1, 60000);
+        p.move(3, 60000);
+        CHECK(p.s.down(up_of(1)) && !p.s.down(up_of(3)) && p.way(3) == 0);
+        p.axes = 0;
+        p.look();
+        CHECK(!p.s.any() && p.a.pickable() == 0);
+    }
+
+    // DirectInput says 0 or the middle until an axis first moves.
+    void pedal_first_value()
+    {
+        const struct { int says, real; int way; } cases[] = {{0, 65400, 2}, {32767, 400, 1}, {32767, 65300, 2}, {32767, 9000, 1}, {65535, 200, 1}};
+        for (const auto &c : cases)
+        {
+            Pedals p;
+            p.v[1] = c.says;
+            p.run(400);
+            p.v[1] = c.real;                                 // the foot begins to move
+            p.look();
+            const int code = c.way == 1 ? up_of(1) : down_of(1);
+            CHECK(p.way(1) == static_cast<uint32_t>(c.way) && p.t.presses(up_of(1)) == 0 && p.t.presses(down_of(1)) == 0);
+            p.move(1, c.way == 1 ? 65535 : 0);
+            CHECK(p.s.down(code) && p.t.presses(code) == 1);
+            p.move(1, c.way == 1 ? 0 : 65535);
+            CHECK(!p.s.down(code) && p.t.presses(code) == 1);
+        }
+        Pedals fast;                                         // a real stamp on it is a press, not a wrong first value
+        fast.run(100);
+        for (const int v : {20000, 45000, 65535})
+        {
+            fast.v[1] = v;
+            fast.look();
+        }
+        CHECK(fast.way(1) == 1 && fast.t.presses(up_of(1)) == 1);
+    }
+
     namespace ip = input_probe;
 
     bool wait_for_list(uint64_t ms)
@@ -113,6 +233,24 @@ namespace
         return false;
     }
 
+    // The numbers of our keys in the game's reads; a key is never read before it is picked, while ReShade's menu is open, or for another window.
+    void keys()
+    {
+        using V = std::vector<int>;
+        CHECK(ip::game_key_numbers(VK_F5) == V{DIK_F5} && ip::game_key_numbers('A').size() == 1 && ip::game_key_numbers(VK_SPACE) == V{DIK_SPACE});
+        CHECK(ip::game_key_numbers(VK_UP) == V{DIK_UP} && ip::game_key_numbers(VK_NUMPAD8) == V{DIK_NUMPAD8} && ip::game_key_numbers(VK_HOME) == V{DIK_HOME} && ip::game_key_numbers(VK_DELETE) == V{DIK_DELETE});
+        CHECK((ip::game_key_numbers(VK_RETURN) == V{DIK_RETURN, DIK_NUMPADENTER}) && ip::game_key_numbers(VK_RCONTROL) == V{DIK_RCONTROL} && ip::game_key_numbers(VK_LCONTROL) == V{DIK_LCONTROL});
+        CHECK(ip::key_letter('A') == 'A');
+        ip::set_keys({}, true);
+        CHECK(wait_for_list(5000) && !ip::view().keys.state().any());
+        ip::set_keys({VK_F5}, false);
+        Sleep(50);
+        ip::want(GetTickCount64(), false);
+        CHECK(!ip::view().keys.state().any());
+        ip::set_keys({}, false);
+        CHECK(ip::stop(5000));
+    }
+
     // Whatever is connected now; nothing is also fine.
     void real()
     {
@@ -120,6 +258,13 @@ namespace
         CHECK(wait_for_list(5000) && !ip::failed());
         for (const ip::Pad &p : ip::view().pads)
             std::printf("  connected: %s (%04X:%04X), %d buttons, %d hats\n", p.name.c_str(), p.vid, p.pid, p.buttons, p.hats);
+        ip::set_pedals({}, true);                            // which axes could be picked as a pedal now; none is pressed
+        Sleep(100);
+        ip::want(GetTickCount64(), false);
+        CHECK(wait_for_list(5000));
+        for (const ip::Pad &p : ip::view().pads)
+            std::printf("  axes at one end: %s: 0x%04X\n", p.name.c_str(), p.pedals);
+        ip::set_pedals({}, false);
         const size_t n = ip::view().pads.size();
         std::printf("  held: %s\n", ip::held_line(GetTickCount64()).c_str());
         ip::rescan();
@@ -198,7 +343,11 @@ int main()
     texts();
     changes();
     track();
+    pedals();
+    pedal_held();
+    pedal_first_value();
     real();
+    keys();
     frozen_mouse_thread();
     std::printf("input_probe: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

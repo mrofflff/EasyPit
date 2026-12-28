@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 
+#include "shm_note.h"
 #include "tab_icons.h"
 
 namespace pitmod::tab_draw
@@ -15,6 +16,23 @@ namespace pitmod::tab_draw
     using Icon = void (*)(const tab_icons::Pen &);
     inline constexpr float kSize = 16.0f;                       // a symbol's grid
     inline const ImVec4 kWorkInProgress(1.0f, 0.82f, 0.10f, 1.0f);
+
+    // v1.1.27: above the tabs, so on every one (shm_note.h).
+    inline void top_note(TopNote note)
+    {
+        if (note == TopNote::none)
+            return;
+        ImGui::PushStyleColor(ImGuiCol_Text, kWorkInProgress);
+        if (note == TopNote::shared_memory)
+        {
+            ImGui::TextWrapped("EasyPit can't read the game yet.");
+            ImGui::TextWrapped("In AMS2, go to Options > System and set Shared Memory to \"Project CARS 2\".");
+        }
+        else
+            ImGui::TextWrapped("No pit button set. Set one in Controls to leave the box early.");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+    }
 
     inline float unit() { return ImGui::GetFontSize() / 13.0f; }
 

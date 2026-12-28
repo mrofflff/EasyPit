@@ -126,8 +126,24 @@ void wheel_bits()
     CHECK(h.presses_hidden() == 2);
 }
 
+namespace
+{
+    // Keys, and hats of which only some directions are ours (v1.1.24).
+    void keys_and_parts()
+    {
+        pitmod::KeyFilter k;
+        CHECK(k.apply(30, true, false) && !k.apply(31, true, true) && !k.apply(31, true, true) && k.presses_hidden() == 1);
+        CHECK(!k.apply(31, true, false) && k.hidden()[31]);                  // our menu closed: hidden until it is let go
+        CHECK(!k.apply(31, false, false) && !k.hidden().any() && k.apply(31, true, false));
+        pitmod::HoldFilter h;
+        CHECK(h.apply_pov_some(0, pitmod::kDPadBitDown) == 0 && h.apply_pov_some(18000, pitmod::kDPadBitDown) == pitmod::kPovCentred);
+        CHECK(h.apply_pov_some(pitmod::kPovCentred, pitmod::kDPadBitDown) == pitmod::kPovCentred && h.apply_pov_some(9000, pitmod::kDPadBitDown) == 9000);
+    }
+}
+
 int main()
 {
+    keys_and_parts();
     wheel_bits();
     angles();
     off();

@@ -8,6 +8,7 @@
 // (dpad_input.h), which are also the XInput ones.
 #pragma once
 
+#include <bitset>
 #include <cstdint>
 
 #include "dpad_input.h"
@@ -32,7 +33,8 @@ namespace pitmod
         // v1.1.1: only the bits in `hide` are filtered now; each bit has its own hold, so one group can end while another goes on.
         uint32_t apply_some(uint32_t raw, uint32_t hide);
         // The same for a hat value. If nothing is hidden the value is passed on exactly as it came.
-        uint32_t apply_pov(uint32_t pov, bool filtering);
+        uint32_t apply_pov(uint32_t pov, bool filtering) { return apply_pov_some(pov, filtering ? kDPadMask : 0u); }
+        uint32_t apply_pov_some(uint32_t pov, uint32_t hide);
 
         uint32_t raw() const { return m_raw; }
         uint32_t hidden() const { return m_hidden; }        // held and kept from the game
@@ -41,5 +43,19 @@ namespace pitmod
 
     private:
         uint32_t m_raw = 0, m_hidden = 0, m_presses = 0;
+    };
+
+    // The same for the keys of a keyboard, by number (0 to 255).
+    class KeyFilter
+    {
+    public:
+        bool apply(int key, bool down, bool hide);          // may the game see it down?
+        const std::bitset<256> &hidden() const { return m_hidden; }
+        uint32_t presses_hidden() const { return m_presses; }
+        void reset() { m_raw.reset(); m_hidden.reset(); }
+
+    private:
+        std::bitset<256> m_raw, m_hidden;
+        uint32_t m_presses = 0;
     };
 }

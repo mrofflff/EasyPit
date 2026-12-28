@@ -36,13 +36,22 @@ namespace pitmod
         return raw & ~m_hidden;
     }
 
-    uint32_t HoldFilter::apply_pov(uint32_t pov, bool filtering)
+    uint32_t HoldFilter::apply_pov_some(uint32_t pov, uint32_t hide)
     {
         if (!pov_valid(pov))
             return pov;             // not a hat value: never touch it
         const uint32_t raw = pov_to_bits(pov);
-        const uint32_t seen = apply(raw, filtering);
+        const uint32_t seen = apply_some(raw, hide);
         return seen == raw ? pov : bits_to_pov(seen);
+    }
+
+    bool KeyFilter::apply(int key, bool down, bool hide)
+    {
+        const auto k = static_cast<size_t>(key & 0xFF);
+        m_presses += down && !m_raw[k] && hide;
+        m_raw[k] = down;
+        m_hidden[k] = down && (m_hidden[k] || hide);
+        return down && !m_hidden[k];
     }
 
     void HoldFilter::reset() { m_raw = m_hidden = 0; }

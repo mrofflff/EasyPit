@@ -19,6 +19,14 @@ bool pitmod::InputState::any() const
     return buttons.any() || std::any_of(hats.begin(), hats.end(), [](uint32_t h) { return h != 0; });
 }
 
+bool pitmod::InputState::down(int code) const
+{
+    if (code >= 1 && code <= kMaxKeys)
+        return buttons[static_cast<size_t>(code - 1)];
+    const int d = code - kHatCode;
+    return d >= 0 && d < kMaxHats * 4 && (hats[static_cast<size_t>(d / 4)] >> (d % 4) & 1) != 0;
+}
+
 std::string pitmod::hat_text(uint32_t bits)
 {
     std::string text;
@@ -31,7 +39,7 @@ std::string pitmod::hat_text(uint32_t bits)
 std::string pitmod::held_text(const InputState &s)
 {
     std::string text;
-    for (size_t i = 0; i < s.buttons.size(); ++i)
+    for (size_t i = 0; i < kMaxButtons; ++i)                 // not the axes
         if (s.buttons[i])
             text += (text.empty() ? "button " : ", ") + std::to_string(i + 1);
     for (size_t i = 0; i < s.hats.size(); ++i)
@@ -43,12 +51,70 @@ std::string pitmod::held_text(const InputState &s)
 std::vector<std::string> pitmod::input_changes(const InputState &before, const InputState &now)
 {
     std::vector<std::string> out;
-    for (size_t i = 0; i < now.buttons.size(); ++i)
+    for (size_t i = 0; i < kMaxButtons; ++i)
         if (before.buttons[i] != now.buttons[i])
             out.push_back("Button " + std::to_string(i + 1) + (now.buttons[i] ? " down" : " up"));
     for (size_t i = 0; i < now.hats.size(); ++i)
         if (before.hats[i] != now.hats[i])
             out.push_back("Hat " + std::to_string(i + 1) + " " + hat_text(now.hats[i]));
+    return out;
+}
+
+void pitmod::AxisButtons::update(const std::array<int32_t, kMaxAxes> &value, uint32_t axes, uint64_t now, InputState *s)
+{
+    for (size_t i = 0; i < m_axis.size(); ++i)
+    {
+        Axis &a = m_axis[i];
+        if ((axes >> i & 1) == 0)
+        {
+            a = {};
+            continue;
+        }
+        const float at = static_cast<float>(std::clamp(value[i], 0, 65535)) / 65535.0f;
+        if (!a.seen)
+            a.rest = at <= 0.1f ? 1 : at >= 0.9f ? 2 : 0;
+        else if (!a.moved && at != a.at)
+        {
+            a.moved = true;
+            // Its first real value. No foot goes from one end to the other, or out of the exact middle, between two looks.
+            const bool from_middle = a.at > 0.4999f && a.at < 0.5001f && (at < 0.35f || at > 0.65f);
+            if (from_middle || at > a.at + 0.85f || at < a.at - 0.85f)
+            {
+                a.rest = at < 0.5f ? 1 : 2;
+                a.way = {};
+            }
+        }
+        a.seen = true;
+        a.at = at;
+        for (size_t w = 0; w < 2; ++w)
+        {
+            Way &way = a.way[w];
+            const float far = w == 0 ? at : 1.0f - at;
+            way.down = far >= (way.down ? kLetGo : kDown);
+            if (far < kLetGo)
+            {
+                way.armed = true;
+                way.let_go_at = now;
+            }
+            s->buttons[static_cast<size_t>(kAxisCode - 1) + i * 2 + w] = way.down && way.armed;
+        }
+    }
+}
+
+uint32_t pitmod::AxisButtons::pickable() const
+{
+    uint32_t bits = 0;
+    for (size_t i = 0; i < m_axis.size(); ++i)
+        if (m_axis[i].rest != 0)
+            bits |= 1u << (i * 2 + (m_axis[i].rest == 2 ? 1 : 0));
+    return bits;
+}
+
+std::array<uint64_t, pitmod::kAxisCodes> pitmod::AxisButtons::let_go_at() const
+{
+    std::array<uint64_t, kAxisCodes> out{};
+    for (size_t i = 0; i < out.size(); ++i)
+        out[i] = m_axis[i / 2].way[i % 2].let_go_at;
     return out;
 }
 
@@ -58,8 +124,8 @@ std::vector<std::string> pitmod::InputTrack::update(const InputState &now, uint6
     if (m_started && now != m_state)
     {
         out = input_changes(m_state, now);
-        for (size_t i = 0; i < m_presses.size(); ++i)
-            m_presses[i] += now.buttons[i] && !m_state.buttons[i];
+        for (int code = 1; code <= kMaxCodes; ++code)
+            m_presses[static_cast<size_t>(code - 1)] += now.down(code) && !m_state.down(code);
     }
     m_started = true;
     // "Last seen down" of a button that was just let go is this moment, not the last look.

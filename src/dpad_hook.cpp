@@ -24,7 +24,7 @@ namespace
     constexpr GUID kSysKeyboard = {0x6F1D2B61, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
     constexpr GUID kPov = {0xA36D02F2, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
 
-    constexpr int kGetProperty = 5, kGetState = 9, kGetData = 10, kSetFormat = 11;   // entries in the function table of a device
+    constexpr int kGetCapabilities = 3, kGetProperty = 5, kGetState = 9, kGetData = 10, kSetFormat = 11;   // entries in the function table of a device
     constexpr int kMaxTables = 4, kMaxDevices = 32, kMaxHats = 4;
 
     static_assert(sizeof(DIJOYSTATE) == 80 && sizeof(DIJOYSTATE2) == 272 && offsetof(DIJOYSTATE, rgdwPOV) == 32 && offsetof(DIJOYSTATE2, rgdwPOV) == 32);
@@ -36,6 +36,7 @@ namespace
     using GetDataFn = HRESULT(STDMETHODCALLTYPE *)(void *, DWORD, DIDEVICEOBJECTDATA *, DWORD *, DWORD);
     using SetFormatFn = HRESULT(STDMETHODCALLTYPE *)(void *, const DIDATAFORMAT *);
     using GetPropertyFn = HRESULT(STDMETHODCALLTYPE *)(void *, const GUID &, DIPROPHEADER *);
+    using GetCapabilitiesFn = HRESULT(STDMETHODCALLTYPE *)(void *, DIDEVCAPS *);
     using XInputFn = DWORD(WINAPI *)(DWORD, XINPUT_STATE *);
 
     // One function pointer we put ours in front of.
@@ -64,6 +65,7 @@ namespace
         HoldFilter filter[kMaxHats];
         bool joystick = false;       // one of the two usual joystick formats: button N is the byte at 48 + N - 1
         bool asked = false;          // for its VID:PID
+        bool keyboard = false, asked_type = false;
         uint32_t id = 0;             // VID << 16 | PID, 0 = not known
         HoldFilter buttons;          // those of our menu: bit i = WheelMask::buttons[i]
         ULONGLONG seen_at = 0;
@@ -76,7 +78,9 @@ namespace
     std::mutex g_mutex;              // the devices and pads; never held while a function of somebody else runs
     Device g_devices[kMaxDevices];
     Pad g_pads[XUSER_MAX_COUNT];
-    std::vector<pitmod::dpad_hook::WheelMask> g_wheels;
+    pitmod::dpad_hook::Masks g_masks;
+    pitmod::KeyFilter g_keys;
+    bool g_keyboard_seen = false;
 
     std::atomic<bool> g_active{false}, g_filtering{false}, g_filtering_buttons{false}, g_filtering_damage{false};
     std::atomic<ULONGLONG> g_filtering_at{0};
@@ -146,7 +150,7 @@ namespace
     const pitmod::dpad_hook::WheelMask *mask_of(const Device &d)
     {
         if (d.joystick && d.id != 0)
-            for (const auto &w : g_wheels)
+            for (const auto &w : g_masks.wheels)
                 if (w.device == d.id)
                     return &w;
         return nullptr;
@@ -165,10 +169,29 @@ namespace
         return static_cast<uint32_t>(LOWORD(p.dwData)) << 16 | HIWORD(p.dwData);
     }
 
-    // The device of this read, with its VID:PID known if that matters. nullptr if it is gone meanwhile.
+    bool ask_keyboard(void *self)            // the same rules
+    {
+        DIDEVCAPS caps = {};
+        caps.dwSize = sizeof(caps);
+        const auto get = reinterpret_cast<GetCapabilitiesFn>((*static_cast<void ***>(self))[kGetCapabilities]);
+        return SUCCEEDED(get(self, &caps)) && GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD;
+    }
+
+    // The device of this read, with what it is known if that matters. nullptr if it is gone meanwhile.
     Device *identify(Device *d, void *self, std::unique_lock<std::mutex> &lock)
     {
-        if (d == nullptr || !d->joystick || d->asked || g_wheels.empty())
+        if (d != nullptr && !d->joystick && d->hats == 0 && !d->asked_type && (g_masks.keys | g_masks.keys_damage).any())
+        {
+            d->asked_type = true;
+            lock.unlock();
+            const bool keyboard = ask_keyboard(self);
+            lock.lock();
+            d = find(self);
+            if (d != nullptr)
+                d->keyboard = keyboard;
+            return d;
+        }
+        if (d == nullptr || !d->joystick || d->asked || g_masks.wheels.empty())
             return d;
         d->asked = true;
         lock.unlock();
@@ -180,10 +203,34 @@ namespace
         return d;
     }
 
-    uint32_t pass(HoldFilter &f, uint32_t value, bool is_pov, bool on)
+    bool hide_key(int key, ULONGLONG now)
+    {
+        const auto k = static_cast<size_t>(key);
+        return current(now) && ((g_filtering_buttons.load() && g_masks.keys[k]) || (g_filtering_damage.load() && g_masks.keys_damage[k]));
+    }
+
+    bool pass_key(int key, bool down, ULONGLONG now)
+    {
+        const uint32_t before = g_keys.presses_hidden();
+        const bool seen = g_keys.apply(key, down, hide_key(key, now));
+        g_presses += g_keys.presses_hidden() - before;
+        if (seen != down)
+            ++g_reads;
+        return seen;
+    }
+
+    // The directions of one hat that are hidden now.
+    uint32_t hidden_hat(const Device &d, int hat, ULONGLONG now)
+    {
+        const auto *w = mask_of(d);
+        const uint32_t menu = w != nullptr ? w->hats >> (4 * hat) : hat == 0 ? g_masks.other_hats : 0u, damage = w != nullptr ? w->hats_damage >> (4 * hat) : 0u;
+        return (filtering(now) ? menu & pitmod::kDPadMask : 0u) | (g_filtering_damage.load() && current(now) ? damage & pitmod::kDPadMask : 0u);
+    }
+
+    uint32_t pass_pov(HoldFilter &f, uint32_t value, uint32_t hide)
     {
         const uint32_t before = f.presses_hidden();
-        const uint32_t out = is_pov ? f.apply_pov(value, on) : f.apply(value, on);
+        const uint32_t out = f.apply_pov_some(value, hide);
         g_presses += f.presses_hidden() - before;
         if (out != value)
             ++g_reads;
@@ -242,6 +289,8 @@ namespace
                 for (HoldFilter &f : d->filter)
                     f.reset();
                 d->buttons.reset();
+                if (d->keyboard)
+                    g_keys.reset();
             }
             return hr;
         }
@@ -260,7 +309,15 @@ namespace
             return hr;
         const ULONGLONG now = GetTickCount64();
         d->seen_at = now;
-        const bool on = filtering(now);
+        if (d->keyboard)
+        {
+            g_keyboard_seen = true;
+            const std::bitset<256> ours = g_masks.keys | g_masks.keys_damage | g_keys.hidden();
+            for (int k = 0; size == 256 && k < 256; ++k)
+                if (uint8_t &key = static_cast<uint8_t *>(data)[k]; ours[static_cast<size_t>(k)] && !pass_key(k, (key & 0x80) != 0, now))
+                    key = 0;
+            return hr;
+        }
         if (const auto *w = mask_of(*d); w != nullptr)
         {
             uint8_t *bytes = static_cast<uint8_t *>(data);
@@ -278,7 +335,7 @@ namespace
             uint8_t *p = static_cast<uint8_t *>(data) + d->offset[i];
             DWORD value;
             std::memcpy(&value, p, sizeof(value));
-            const DWORD seen = pass(d->filter[i], value, true, on);
+            const DWORD seen = pass_pov(d->filter[i], value, hidden_hat(*d, i, now));
             if (seen != value)
                 std::memcpy(p, &seen, sizeof(seen));
         }
@@ -294,18 +351,28 @@ namespace
         if (!for_game() || FAILED(hr) || events == nullptr || count == nullptr || size < offsetof(DIDEVICEOBJECTDATA, dwTimeStamp))
             return hr;
         std::unique_lock<std::mutex> lock(g_mutex);
-        Device *d = identify(find(self), self, lock);
-        if (d == nullptr || (d->hats == 0 && !d->joystick))
-            return hr;               // not known to be a wheel or gamepad: its numbers could be keys
+        Device *d = find(self);
+        if (d == nullptr && (g_masks.keys | g_masks.keys_damage).any())
+            d = &slot_for(self);     // the game reads its keyboard only like this, and set its format before we were here
+        d = identify(d, self, lock);
+        if (d == nullptr || (d->hats == 0 && !d->joystick && !d->keyboard))
+            return hr;               // not known to be a wheel, gamepad or keyboard
         const ULONGLONG now = GetTickCount64();
         d->seen_at = now;
-        const bool on = filtering(now);
+        g_keyboard_seen = g_keyboard_seen || d->keyboard;
         for (DWORD i = 0; i < *count; ++i)
         {
             auto *e = reinterpret_cast<DIDEVICEOBJECTDATA *>(reinterpret_cast<uint8_t *>(events) + static_cast<size_t>(size) * i);
+            if (d->keyboard)
+            {
+                const DWORD k = e->dwOfs;
+                if (k < 256 && (g_masks.keys | g_masks.keys_damage | g_keys.hidden())[k] && !pass_key(static_cast<int>(k), (e->dwData & 0x80) != 0, now))
+                    e->dwData = 0;
+                continue;
+            }
             for (int h = 0; h < d->hats; ++h)
                 if (e->dwOfs == d->offset[h])
-                    e->dwData = pass(d->filter[h], e->dwData, true, on);
+                    e->dwData = pass_pov(d->filter[h], e->dwData, hidden_hat(*d, h, now));
             if (const auto *w = mask_of(*d); w != nullptr)
                 for (int b = 0; b < pitmod::dpad_hook::kMaskButtons; ++b)
                     if (const DWORD at = button_offset(*d, w->buttons[b]); at != 0 && e->dwOfs == at)
@@ -334,9 +401,10 @@ namespace
         }
         const ULONGLONG now = GetTickCount64();
         p.seen_at = now;
-        const uint32_t raw = state->Gamepad.wButtons & pitmod::kDPadMask;
-        const uint32_t seen = pass(p.filter, raw, false, filtering(now));
-        state->Gamepad.wButtons = static_cast<WORD>((state->Gamepad.wButtons & ~pitmod::kDPadMask) | seen);
+        const bool live = current(now);
+        const uint32_t hide = (live && g_filtering.load() ? g_masks.pad & pitmod::kDPadMask : 0u) | (live && g_filtering_buttons.load() ? g_masks.pad & ~pitmod::kDPadMask : 0u) |
+            (live && g_filtering_damage.load() ? g_masks.pad_damage : 0u);
+        state->Gamepad.wButtons = static_cast<WORD>(pass_buttons(p.filter, state->Gamepad.wButtons, hide));
         return rc;
     }
 
@@ -466,6 +534,8 @@ bool pitmod::dpad_hook::install(const char **why)
             d = Device{};
         for (Pad &p : g_pads)
             p = Pad{};
+        g_keys.reset();
+        g_keyboard_seen = false;
     }
     g_filtering = g_filtering_buttons = g_filtering_damage = false;
     bool dinput = false;
@@ -522,12 +592,20 @@ void pitmod::dpad_hook::set_filtering(bool hats, uint64_t now_ms, bool buttons, 
 
 void pitmod::dpad_hook::set_buttons(const std::vector<WheelMask> &wheels)
 {
+    Masks m;
+    m.wheels = wheels;
+    set_masks(m);
+}
+
+void pitmod::dpad_hook::set_masks(const Masks &masks)
+{
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (wheels == g_wheels)
+    if (masks == g_masks)
         return;
-    g_wheels = wheels;
-    for (Device &d : g_devices)
-        d.buttons.reset();           // other buttons now
+    if (masks.wheels != g_masks.wheels)
+        for (Device &d : g_devices)
+            d.buttons.reset();       // other buttons now
+    g_masks = masks;
 }
 
 uint32_t pitmod::dpad_hook::raw_mask(uint64_t now_ms)
@@ -542,7 +620,7 @@ uint32_t pitmod::dpad_hook::raw_mask(uint64_t now_ms)
                 mask |= d.filter[i].raw();
     for (const Pad &p : g_pads)
         if (p.seen_at != 0 && now_ms < p.seen_at + kStaleMs)
-            mask |= p.filter.raw();
+            mask |= p.filter.raw() & kDPadMask;
     return mask;
 }
 
@@ -555,6 +633,7 @@ pitmod::dpad_hook::Stats pitmod::dpad_hook::stats()
     s.presses_hidden = g_presses;
     s.reads_changed = g_reads;
     std::lock_guard<std::mutex> lock(g_mutex);
+    s.keyboard = g_keyboard_seen;
     for (const Device &d : g_devices)
     {
         s.hats += d.self != nullptr && d.hats > 0;

@@ -1,6 +1,6 @@
 // EasyPit: ReShade add-on entry point.
 // Step 2: shared-memory reader, session guard, recorder and a live debug panel (see monitor.cpp).
-// Step 3: wheel D-pad presses from mDPad (dpad_input.cpp) with a test panel.
+// Step 3: D-pad presses (dpad_input.cpp) with a test panel; since v1.1.24 from our own reading of the devices (input_probe.cpp).
 // Step 4: tyre menu on pit request (tyre_menu.cpp state machine, tyre_menu_draw.cpp panel), visual only.
 // Step 5: read-only memory hunt for the pit-menu tyre value (mem_hunt.cpp).
 // Step 6: a confirmed tyre is set in the game (game_tyre.cpp).
@@ -55,6 +55,7 @@ namespace
 
     void on_destroy_runtime(reshade::api::effect_runtime *runtime)
     {
+        pitmod::monitor::overlay_open(runtime, false);
         pitmod::monitor::runtime_destroyed();   // our timer tick stops with the last runtime
         // ReShade may unload us next: our thread has to be gone by then (DllMain can't wait for it).
         if (!pitmod::input_probe::stop(1000))
@@ -68,17 +69,18 @@ namespace
     }
 
     // false = ReShade may go on opening or closing its overlay.
-    bool on_open_overlay(reshade::api::effect_runtime *, bool open, reshade::api::input_source)
+    bool on_open_overlay(reshade::api::effect_runtime *runtime, bool open, reshade::api::input_source)
     {
+        pitmod::monitor::overlay_open(runtime, open);
         if (!open)
             pitmod::monitor::overlay_closed();
         return false;
     }
 
     // Content of the add-on's entry in the ReShade overlay (Add-ons tab).
-    void on_settings_overlay(reshade::api::effect_runtime *)
+    void on_settings_overlay(reshade::api::effect_runtime *runtime)
     {
-        pitmod::monitor::draw_settings_tab();
+        pitmod::monitor::draw_settings_tab(runtime);
     }
 }
 

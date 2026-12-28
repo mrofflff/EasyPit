@@ -3,7 +3,7 @@
 # Dev (testing features):  cmake --preset vs2022-x64-dev  &&  cmake --build --preset dev      ->  build-dev\Release\EasyPit_dev.addon64
 cmake_minimum_required(VERSION 3.24)
 
-project(EasyPit VERSION 1.1.0 LANGUAGES CXX RC)
+project(EasyPit VERSION 1.2.0 LANGUAGES CXX RC)
 
 # OFF: the release for players, without any testing feature (no Testing tab, debug panels, recorder, crew loggers, pictures, memory hunt).
 # ON: the dev build with all of them; it shows "-dev" in its version. Every target of the build folder gets PITMOD_DEV=0 or 1.
@@ -65,6 +65,7 @@ add_library(EasyPit SHARED
     src/log.cpp
     src/monitor.cpp
     src/names.cpp
+    src/pad_map.cpp
     src/session_guard.cpp
     src/shm_reader.cpp
     src/tyre_menu.cpp
@@ -123,7 +124,7 @@ target_compile_options(test_dpad_hook PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME dpad_hook COMMAND test_dpad_hook)
 
 # The "Controls" tab: what changed on a wheel, the texts, and a read-only look at the devices of this PC.
-add_executable(test_input_probe tests/test_input_probe.cpp src/input_probe.cpp src/input_state.cpp src/dpad_hook.cpp src/dpad_filter.cpp src/game_tyre.cpp src/tyre_menu.cpp src/dpad_input.cpp src/log.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp)
+add_executable(test_input_probe tests/test_input_probe.cpp src/input_probe.cpp src/input_state.cpp src/pad_map.cpp src/dpad_hook.cpp src/dpad_filter.cpp src/game_tyre.cpp src/tyre_menu.cpp src/dpad_input.cpp src/log.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp)
 target_include_directories(test_input_probe PRIVATE src)
 target_link_libraries(test_input_probe PRIVATE dinput8 dxguid bcrypt version)
 target_compile_definitions(test_input_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -131,7 +132,7 @@ target_compile_options(test_input_probe PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME input_probe COMMAND test_input_probe)
 
 # The buttons of a known wheel for our menu, and the pit button.
-add_executable(test_wheel_layout tests/test_wheel_layout.cpp src/wheel_layout.cpp src/input_state.cpp src/dpad_filter.cpp src/dpad_input.cpp)
+add_executable(test_wheel_layout tests/test_wheel_layout.cpp src/wheel_layout.cpp src/pad_map.cpp src/input_state.cpp src/dpad_filter.cpp src/dpad_input.cpp)
 target_include_directories(test_wheel_layout PRIVATE src)
 target_compile_options(test_wheel_layout PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME wheel_layout COMMAND test_wheel_layout)
@@ -210,6 +211,12 @@ target_include_directories(test_damage_log PRIVATE src)
 target_compile_options(test_damage_log PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME damage_log COMMAND test_damage_log)
 
+# v1.1.27: when the page says that the game can't be read.
+add_executable(test_shm_note tests/test_shm_note.cpp)
+target_include_directories(test_shm_note PRIVATE src)
+target_compile_options(test_shm_note PRIVATE /W4 /permissive- /utf-8 /EHsc)
+add_test(NAME shm_note COMMAND test_shm_note)
+
 # v1.1.5, test PL1: the read-only log of what the game knows on the way into the pits.
 add_executable(test_pit_signals tests/test_pit_signals.cpp src/pit_signals.cpp src/pit_signal_log.cpp src/log.cpp src/build_guard.cpp src/self_check.cpp src/game_build.cpp)
 target_include_directories(test_pit_signals PRIVATE src)
@@ -253,7 +260,7 @@ target_compile_options(test_game_probe PRIVATE /W4 /permissive- /utf-8 /EHsc)
 add_test(NAME game_probe COMMAND test_game_probe)
 
 # Draws the fuel bar from a recording into PNG files, without the game: preview.exe <recording.csv> <folder>
-add_executable(preview tools/preview.cpp src/layout.cpp src/layout_edit.cpp src/fuel_bar.cpp src/fuel_bar_draw.cpp src/fuel_model.cpp src/tyre_menu.cpp src/tyre_menu_draw.cpp src/dpad_input.cpp src/binds_draw.cpp src/damage_draw.cpp src/button_widget.cpp src/vr_draw.cpp src/vr_layout.cpp src/wheel_layout.cpp src/input_state.cpp src/dpad_filter.cpp
+add_executable(preview tools/preview.cpp src/layout.cpp src/layout_edit.cpp src/fuel_bar.cpp src/fuel_bar_draw.cpp src/fuel_model.cpp src/tyre_menu.cpp src/tyre_menu_draw.cpp src/dpad_input.cpp src/binds_draw.cpp src/damage_draw.cpp src/button_widget.cpp src/vr_draw.cpp src/vr_layout.cpp src/wheel_layout.cpp src/pad_map.cpp src/input_state.cpp src/dpad_filter.cpp
     ${IMGUI_INCLUDE_DIR}/imgui.cpp ${IMGUI_INCLUDE_DIR}/imgui_draw.cpp ${IMGUI_INCLUDE_DIR}/imgui_tables.cpp
     ${IMGUI_INCLUDE_DIR}/imgui_widgets.cpp ${IMGUI_INCLUDE_DIR}/backends/imgui_impl_dx11.cpp)
 target_include_directories(preview PRIVATE src tests)

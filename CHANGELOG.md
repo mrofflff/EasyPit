@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- Fixed: controllers could only use B to leave the pit box early. You can now set any button you want, on a controller, wheel, button box or keyboard.
+- A pedal can be used to leave the pit box early.
+- EasyPit's menu says when Shared Memory is off or no pit button is set.
+- Small UI fixes.
+
+Updating from 1.1: replace EasyPit.addon64. Your settings are kept. On a controller, set your pit button once in Controls.
+
 ## 1.1.0
 
 New

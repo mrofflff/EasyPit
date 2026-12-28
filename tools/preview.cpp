@@ -595,22 +595,51 @@ namespace
         std::wprintf(L"150_damage_button: %ls\n", save(g_folder + L"\\150_damage_button.png", 0, 0, 1570, 420) ? L"saved" : L"FAILED");
     }
 
+    // v1.1.28: the symbols next to the letters of the Xbox buttons, in three fonts and sizes.
+    void symbols()
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(kW), static_cast<float>(kH));
+            ImGui::GetIO().DeltaTime = 1.0f / 60;
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            float y = 6;
+            for (const auto &[font, size] : {std::pair{0, 13.0f}, {0, 19.5f}, {0, 26.0f}, {1, 16.0f}, {1, 24.0f}, {2, 17.0f}})
+            {
+                ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[font], size);
+                float x = 6;
+                for (const char *name : {"B", "Y", "Cross", "Circle", "Square", "Triangle", "B / Circle", "Y / Triangle"})
+                    x += pitmod::binds_draw::draw_name(dl, ImVec2(x, y), IM_COL32_WHITE, name) + size;
+                ImGui::PopFont();
+                y += size * 1.4f;
+            }
+            ImGui::Render();
+        }
+        const float dark[4] = {0.13f, 0.14f, 0.15f, 1.0f};
+        g_ctx->ClearRenderTargetView(g_rtv.Get(), dark);
+        g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        std::wprintf(L"56_symbols: %ls\n", save(g_folder + L"\\56_symbols.png", 0, 0, 1000, 180) ? L"saved" : L"FAILED");
+    }
+
     // "Your buttons" in the tab Controls: pictures, and a made-up mouse on the boxes.
     void binds()
     {
         namespace bd = pitmod::binds_draw;
         bd::View v;
         const char *const buttons[5] = {"Cross Up (5)", "Cross Down (7)", "Cross Left (8)", "Cross Right (6)", "Btn 36"};
-        const char *const also[5] = {"+ D-pad Up", "+ D-pad Down", "+ D-pad Left", "+ D-pad Right", ""};
+        const char *const dpad[4] = {"D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right"};
         for (size_t i = 0; i < 5; ++i)
-        {
             v.box[i].button[0] = buttons[i];
-            v.box[i].also = also[i];
-        }
         v.box[4].button[1] = "Btn 4";
+        v.box[4].also = "leave early";
         v.box[pitmod::kDamageAction].button[0] = "Btn 21";
         v.box[pitmod::kDamageAction].also = "repairs: OFF";
         ImVec2 at;
+        float narrow = 0.0f;
+        pitmod::TopNote note = pitmod::TopNote::none;
         bd::Out last;
         auto frame = [&](float x, float y, bool down) {
             ImGuiIO &io = ImGui::GetIO();
@@ -621,10 +650,26 @@ namespace
             ImGui_ImplDX11_NewFrame();
             ImGui::NewFrame();
             ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
-            ImGui::Begin("EasyPit", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-            ImGui::SeparatorText("Your buttons");
+            ImGui::SetNextWindowSize(ImVec2(624, 0), ImGuiCond_Always);
+            ImGui::Begin("EasyPit", nullptr, 0);
+            if (note != pitmod::TopNote::none)
+            {
+                pitmod::tab_draw::top_note(note);
+                if (ImGui::BeginTabBar("##tabs", 0))
+                {
+                    if (pitmod::tab_draw::tab("Controls", tab_icons::wheel_round))
+                        ImGui::EndTabItem();
+                    if (pitmod::tab_draw::tab("Layout", tab_icons::move_box))
+                        ImGui::EndTabItem();
+                    ImGui::EndTabBar();
+                }
+            }
+            bd::begin_page();
+            bd::steps();
+            ImGui::Spacing();
             at = ImGui::GetCursorScreenPos();
-            last = bd::draw(v);
+            last = bd::draw(v, narrow);
+            bd::end_page();
             ImGui::End();
             ImGui::Render();
         };
@@ -635,7 +680,7 @@ namespace
             g_ctx->ClearRenderTargetView(g_rtv.Get(), grey);
             g_ctx->OMSetRenderTargets(1, g_rtv.GetAddressOf(), nullptr);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-            std::wprintf(L"%s: %s\n", name, save(g_folder + L"\\" + name + L".png", 0, 0, 760, 640) ? L"saved" : L"FAILED");
+            std::wprintf(L"%s: %s\n", name, save(g_folder + L"\\" + name + L".png", 0, 0, 760, 700) ? L"saved" : L"FAILED");
         };
         // What a click at this place (in font heights from the corner) does.
         auto click = [&](float x, float y) {
@@ -663,7 +708,7 @@ namespace
             {17.2f, 3.8f, 0, 0, -1, 0}, {17.2f, 16.0f, 1, 0, -1, 0}, {3.0f, 9.0f, 2, 0, -1, 0}, {29.5f, 9.0f, 3, 0, -1, 0}, {38.0f, 9.0f, 4, 0, -1, 0}, {3.0f, 23.4f, pitmod::kDamageAction, 0, -1, 0},  // the boxes
             {17.2f, 6.1f, 0, 1, -1, 0},                                                                                                         // the + of Up
             {21.8f, 3.3f, -1, 0, 0, 0}, {45.2f, 17.7f, -1, 0, 4, 1}, {40.0f, 19.0f, 4, 1, -1, 0}, {17.2f, 11.2f, -1, 0, -1, 0}, {14.7f, 3.4f, 0, 0, -1, 0}, {3.0f, 4.0f, -1, 0, -1, 0},               // an x, the middle, no (?) on Up any more, nothing
-            {6.2f, 23.3f, -1, 0, -1, 0}, {42.3f, 9.3f, -1, 0, -1, 0}};                                                                          // the (?) of Repairs and of the pit button
+            {6.2f, 23.3f, -1, 0, -1, 0}, {42.3f, 8.2f, -1, 0, -1, 0}};                                                                          // the (?) of Repairs and of the pit button
         for (const auto &s : spots)
         {
             const bd::Out o = click(s.x, s.y);
@@ -671,11 +716,94 @@ namespace
                 ++bad, std::printf("buttons FAILED: click at %.1f %.1f gives %d/%d %d/%d\n", s.x, s.y, o.pick, o.pick_slot, o.clear, o.clear_slot);
         }
         std::printf("buttons: %s\n", bad == 0 ? "ok" : "FAILED");
-        v.box[2].lit = true;
+        // v1.1.24: a third button (the D-pad beside two from an older version), and its x.
+        v.box[0].button = {"Cross Up (5)", "Btn 12", "D-pad Up"};
+        const bd::Out third = click(21.8f, 7.4f);
+        std::printf("buttons, the third: %s\n", third.clear == 0 && third.clear_slot == 2 && third.pick < 0 ? "ok" : "FAILED");
+        picture(L"46_buttons_three");
+        // What a new player sees: the D-pad, and a pit button box that asks for one.
+        const bd::View kept = v;
+        v = {};
+        for (size_t i = 0; i < 4; ++i)
+            v.box[i].button[0] = dpad[i];
+        v.box[pitmod::kDamageAction].also = "repairs: OFF";
+        picture(L"45_buttons_start");
+        v.box[4].button[0] = "R1";                           // and with a gamepad, a key and a wheel together
+        v.box[0].button[1] = "Key F5";
+        v.box[pitmod::kDamageAction].button[0] = "Btn 21";
+        v.message = "Saved: Pit button = R1.";
+        v.tone = bd::Tone::good;
+        picture(L"47_buttons_mixed");
+        // v1.1.26: symbols, in wide and narrow boxes; empty boxes only say "Click to set", and no release box without a pit button.
+        v = {};
+        v.box[0].button = {"Triangle", "Square", "D-pad Up"};
+        v.box[1].button = {"B / Circle", "Y / Triangle", ""};
+        v.box[2].button = {"Cross", "", ""};
+        v.box[pitmod::kPitAction].button = {"Circle", "Cross", ""};
+        v.box[pitmod::kPitAction].lit[1] = true;
+        v.pressed = "Cross";
+        picture(L"50_buttons_symbols");
+        narrow = 1.0f;
+        picture(L"51_buttons_symbols_narrow");
+        narrow = 0.0f;
+        v = {};
+        v.box[0].button[0] = "Triangle";
+        v.box[1].button = {"Circle", "Btn 7", ""};
+        picture(L"52_buttons_empty");
+        const bd::Out none = click(38.0f, 18.5f), empty = click(3.0f, 11.5f);
+        std::printf("buttons, empty: %s\n", none.pick < 0 && none.clear < 0 && empty.pick == 2 && empty.pick_slot == 0 ? "ok" : "FAILED");
+        note = pitmod::TopNote::shared_memory;               // v1.1.27
+        picture(L"53_buttons_shared_memory");
+        note = pitmod::TopNote::no_pit_button;
+        picture(L"54_buttons_no_pit");
+        note = pitmod::TopNote::none;
+        {
+            const bd::View before = v;
+            v.box[0].button = {"Key F5", "Btn 5", "D-pad Up"};
+            v.box[0].gone[1] = true;
+            v.box[1].gone[0] = true;
+            v.box[0].note = v.box[1].note = v.box[pitmod::kPitAction].note = "not connected";
+            v.box[pitmod::kPitAction].button = {"Key P", "Pedal Z", ""};
+            v.box[pitmod::kPitAction].gone[1] = true;
+            picture(L"55_buttons_not_connected");
+            v = before;
+        }
+        // Keys that ReShade uses to move around do nothing on the page after a click on a box.
+        ImGuiIO &keys = ImGui::GetIO();
+        keys.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        click(17.2f, 3.8f);
+        bool moved = false;
+        for (const ImGuiKey k : {ImGuiKey_Space, ImGuiKey_Enter, ImGuiKey_RightArrow, ImGuiKey_DownArrow, ImGuiKey_Space, ImGuiKey_Tab, ImGuiKey_Enter})
+            for (const bool down : {true, false})
+            {
+                keys.AddKeyEvent(k, down);
+                for (int i = 0; i < 3; ++i)
+                {
+                    frame(5, 900, false);
+                    moved = moved || last.pick >= 0 || last.clear >= 0 || keys.NavVisible;
+                }
+            }
+        std::printf("buttons, keys: %s\n", moved ? "FAILED" : "ok");
+        keys.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+        v = kept;
+        v.box[0].button = {"Cross Up (5)", "", ""};
+        v.box[2].lit[0] = true;
         v.pressed = "Button 8";
         v.message.clear();
         picture(L"41_buttons_pressed");
-        v.box[2].lit = false;
+        v.box[2].lit = {};
+        v.box[4].button[1] = "Pedal Z";                      // v1.1.25: a pedal as the custom release button; its box lights up, not the one above it
+        v.box[4].lit[1] = true;
+        v.pressed = "Pedal Z";
+        picture(L"48_buttons_pedal");
+        v.box[4].lit = {};
+        v.box[0].button[0] = "Key Up";
+        v.box[0].lit[0] = true;
+        v.pressed = "Key Up";
+        picture(L"49_buttons_key");
+        v.box[0].button[0] = "Cross Up (5)";
+        v.box[0].lit = {};
+        v.box[4].button[1] = "Btn 4";
         v.pressed.clear();
         v.box[0].waiting = 0;
         v.seconds = 4;
@@ -684,7 +812,7 @@ namespace
         picture(L"42_buttons_waiting");
         v.box[0].waiting = -1;
         v.box[0].button[0].clear();
-        v.box[2].button = {"Btn 12", ""};                   // Button 8 has moved from Left to Right
+        v.box[2].button = {"Btn 12", "", ""};                   // Button 8 has moved from Left to Right
         v.box[3].button = {"Cross Right (8)", ""};
         v.box[1].note = "R3 Racing Wheel and Pedals";
         v.message = "Saved: Right = Button 8.";
@@ -918,6 +1046,10 @@ int wmain(int argc, wchar_t **argv)
     ImGui::GetIO().IniFilename = nullptr;
     ImGui_ImplDX11_Init(g_dev.Get(), g_ctx.Get());
 
+    ImGui::GetIO().Fonts->AddFontDefault();
+    ImGui::GetIO().Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 16.0f);
+    ImGui::GetIO().Fonts->AddFontFromFileTTF("C:/Windows/Fonts/consola.ttf", 17.0f);
+
     if (std::wcscmp(argv[1], L"vr") == 0)
     {
         vr_page();
@@ -926,6 +1058,12 @@ int wmain(int argc, wchar_t **argv)
     if (std::wcscmp(argv[1], L"tabs") == 0)
     {
         tab_symbols();
+        return 0;
+    }
+    if (std::wcscmp(argv[1], L"buttons") == 0)
+    {
+        symbols();
+        binds();
         return 0;
     }
     if (std::wcscmp(argv[1], L"damage") == 0)

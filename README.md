@@ -2,15 +2,15 @@
 
 ReShade add-on (needs ReShade with full add-on support) for Automobilista 2 (builds 1.7.0.25, 1.7.0.24 and 1.6.9.96), single player only.
 
-What it does: a tyre menu on the wheel's D-pad when you request a pit stop, a fuel bar in the pit box that shows how much fuel
+What it does: a tyre menu on the D-pad or any buttons you pick when you request a pit stop, a fuel bar in the pit box that shows how much fuel
 reaches the flag, and a pit button that ends the stop early once the tyres are done. To install it, use the release zip and its
-`README.md` (from `release/`); this file is about building it.
+`README.txt` (from `release/`); this file is about building it.
 
 The mod reads the game's shared memory and, for the tyre and fuel choice and the early release, reads and calls code inside the
 running game (only in single-player sessions, only on game builds it knows or has checked). No game files or game code are in
 this repository, only addresses, byte checks and hashes. Not affiliated with Reiza Studios or ReShade.
 
-New in 1.1: Repairs ON / OFF with a repair box and a Repairs button (work in progress), a fuel-only option (tyre menu off, automatic fuel still on), a clearer fuel bar (safety margin shown and switchable, a "Min" line), a VR tab to place EasyPit in the headset, and a tidier menu with tab symbols. See `CHANGELOG.md`.
+New in 1.2: any button can be set, on a controller, wheel, button box or keyboard (controllers could only use B to leave the pit box early). See `CHANGELOG.md`.
 
 AI-assisted.
 
@@ -40,11 +40,12 @@ Pass `-DAMS2_SHARED_MEMORY_DIR=<folder>` if the game is installed elsewhere.
 - `src/session_guard.*`: active only in single-player sessions; passive in menus, replays and multiplayer.
 - `src/monitor.*`, `src/names.*`: change log, debug panel (on track only), ReShade Add-ons tab settings.
 - `src/tyre_menu.*`: tyre menu state machine (pure C++, unit-tested); `src/tyre_menu_draw.*`: its ImGui panel.
-- `src/dpad_input.*`: wheel D-pad presses from `mDPad` (edge detection, debounce).
-- `src/dpad_filter.*`, `src/dpad_hook.*`: hide the D-pad from the game while our menu is open, off by default (`DPadFilter`), and the wheel buttons that move our menu, on by default (`HideWheelButtons`).
-- `src/input_probe.*`, `src/input_state.*`: tab "Controls", shows what is pressed on wheels, gamepads and button boxes (read only).
+- `src/dpad_input.*`: presses of the four directions (edge detection, debounce).
+- `src/dpad_filter.*`, `src/dpad_hook.*`: hide the D-pad (`DPadFilter`) and the buttons and keys that move our menu (`HideWheelButtons`, on by default) from the game while our menu is open.
+- `src/input_probe.*`, `src/input_state.*`: reads wheels, gamepads (XInput and PlayStation), button boxes and the picked keys (read only).
+- `src/pad_map.*`: one set of names for the buttons of all gamepads, and the names of keys.
 - `src/binds_draw.*`: "Your buttons" in the tab Controls, drawn like our menu in the game.
-- `src/wheel_layout.*`: which buttons move our menu and are the pit button, and picking them by pressing them (ReShade.ini `Bind_Up`, `Bind_Down`, `Bind_Left`, `Bind_Right`, `Bind_Pit`).
+- `src/wheel_layout.*`: which buttons move our menu and are the pit button, and picking them by pressing them (ReShade.ini `Buttons_Up`, ..., `Buttons_Pit`; the `Bind_` keys are for v1.1 and older).
 - `src/mem_hunt.*`: Step 5 read-only memory hunt for the pit-menu tyre value (in-process, guided panel).
 - `src/game_tyre.*`: Step 6, sets the confirmed tyre in the game, and the fuel to reach the finish if `SetFuel` is on (the only part that changes the game).
 - `src/fuel_model.*`: Step 7, fuel per lap, laps left and race length.

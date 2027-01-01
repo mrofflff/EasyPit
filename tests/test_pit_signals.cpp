@@ -163,13 +163,13 @@ namespace
     template <class T>
     void put(std::vector<uint8_t> &b, size_t off, T v) { std::memcpy(b.data() + off, &v, sizeof(v)); }
 
-    void fake_game()
+    void fake_game(const pitmod::game_build::Addresses &a, size_t track)
     {
-        pitmod::game_build::select(&pitmod::game_build::k17025);
+        pitmod::game_build::select(&a);
         std::vector<uint8_t> image(0x29A0000), car(0x6000), nodes(0x160 * 10);
         CHECK(!verify(image.data(), image.size()));
         CHECK(!read(image.data()).ok);                          // no car
-        put(image, pitmod::game_build::k17025.drivers + 0xF40, car.data());
+        put(image, a.drivers + 0xF40, car.data());
         CHECK(!read(image.data()).ok);                          // its physics are not there yet
         put(car, 0x19B0, uint8_t{1});
         put(car, 0x2BA0, uint8_t{1});
@@ -192,7 +192,6 @@ namespace
 
         // The track: nodes 3 to 7 are the pit road (id 1), 10 m apart, the line at 7.
         CHECK(!read_road(image.data()).ok);
-        const size_t track = 0x27C0A40;
         put(image, track + 0x114, 10);
         put(image, track + 0x120, nodes.data());
         for (size_t i = 0; i < 4; ++i)
@@ -592,16 +591,16 @@ namespace
             for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
                 std::memcpy(image.data() + s[i].VirtualAddress, file.data() + s[i].PointerToRawData, (std::min)(s[i].SizeOfRawData, s[i].Misc.VirtualSize));
             pitmod::game_build::select(f.addresses);
-            const bool mine = std::string(f.addresses->build) == "1.7.0.25";
+            const bool old = std::string(f.addresses->build) == "1.7.0.25", first = std::string(f.addresses->build) == "1.7.1.0", mine = old || first || std::string(f.addresses->build) == "1.7.1.1";
             CHECK(verify(image.data(), image.size()) == mine);
             if (mine)
             {
                 ++seen;
-                image[0x102C31E] ^= 1;
+                image[old ? 0x102C31E : first ? 0x102E30E : 0x102E32E] ^= 1;
                 CHECK(!verify(image.data(), image.size()));     // one other byte: off
             }
         }
-        std::printf("  %d game file(s) of 1.7.0.25 checked\n", seen);
+        std::printf("  %d game file(s) of 1.7.0.25, 1.7.1.0 and 1.7.1.1 checked\n", seen);
     }
 }
 
@@ -623,7 +622,9 @@ int main(int argc, char **argv)
     road_unknown();
     map_near();
     map_opens();
-    fake_game();
+    fake_game(pitmod::game_build::k17025, 0x27C0A40);
+    fake_game(pitmod::game_build::k1710, 0x27C2A40);
+    fake_game(pitmod::game_build::k1711, 0x27C2A40);
     game_file();
     std::printf("pit_signals: %d of %d checks passed\n", g_checks - g_failed, g_checks);
     return g_failed == 0 ? 0 : 1;

@@ -1,5 +1,5 @@
-EasyPit 1.2 for Automobilista 2
-================================
+EasyPit 1.2.1 for Automobilista 2
+==================================
 Quick pit stops: pick tyres with the D-pad, see how much fuel you need to
 reach the finish, and leave the box when you have enough.
 
@@ -20,7 +20,7 @@ Your own pit strategies stay as they are.
 
 WHAT YOU NEED
 -------------
-- Automobilista 2, version 1.7.0.24 or 1.7.0.25.
+- Automobilista 2, version 1.7.1.1 (1.7.0.24 to 1.7.1.0 work too).
   Single player only.
 - ReShade WITH FULL ADD-ON SUPPORT: the SECOND download button on
   reshade.me (the file name ends in _Addon.exe). The normal ReShade can't

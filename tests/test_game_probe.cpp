@@ -33,10 +33,11 @@ namespace
 
     // The fake game is laid out like the build whose table is selected (use()).
     size_t kEnv = 0, kDrivers = 0, kStrategies = 0, kModel = 0, kFuel = 0;
+    pitmod::game_build::Addresses::Weather kWeather;
     void use(const pitmod::game_build::Addresses &a)
     {
         pitmod::game_build::select(&a);
-        kEnv = a.env, kDrivers = a.drivers, kStrategies = a.strategies, kModel = a.car_model, kFuel = a.car_fuel;
+        kEnv = a.env, kDrivers = a.drivers, kStrategies = a.strategies, kModel = a.car_model, kFuel = a.car_fuel, kWeather = a.weather;
     }
     using Bytes = std::vector<uint8_t>;
     template <class T>
@@ -62,19 +63,19 @@ namespace
                 put(type[i], 8, names[i]);
                 type_ptrs[i] = type[i].data();
             }
-            put(image, kEnv + 0x448, types.data());
+            put(image, kEnv + kWeather.types, types.data());
             put_list(types, 0x18, 8, 2, type_ptrs);
-            put_list(image, kEnv + 0x11F00, 0x1C, 3, slots.data());
+            put_list(image, kEnv + kWeather.forecast, 0x1C, 3, slots.data());
             for (int i = 0; i < 3; ++i)
             {
                 put(slots, 0x1C * static_cast<size_t>(i), 14.0f + static_cast<float>(i));
                 put(slots, 0x1C * static_cast<size_t>(i) + 8, i == 2 ? 1 : 0);
             }
-            put(image, kEnv + 0x120A4, 15.25f);
-            put(image, kEnv + 0x120A8, 1.0f);
-            put(image, kEnv + 0x4B10 + 0x4658, 0);
-            put(image, kEnv + 0x4B10 + 0x465C, 1);
-            put(image, kEnv + 0x4B10 + 0x4660, 0.25f);
+            put(image, kEnv + kWeather.clock, 15.25f);
+            put(image, kEnv + kWeather.rate, 1.0f);
+            put(image, kEnv + kWeather.state + kWeather.now, 0);
+            put(image, kEnv + kWeather.state + kWeather.next, 1);
+            put(image, kEnv + kWeather.state + kWeather.mix, 0.25f);
 
             put(image, kDrivers + 0xF40, car.data());
             put(car, 0x15E0, uint32_t{0x1C5});
@@ -166,12 +167,12 @@ namespace
         CHECK(!read_forecast(empty.data()).ok && !read_pit(empty.data()).ok);
         const auto *bad = reinterpret_cast<const uint8_t *>(0x7FF000000000ull);
         Game g;
-        put(g.image, kEnv + 0x448, bad);
+        put(g.image, kEnv + kWeather.types, bad);
         CHECK(!read_forecast(g.image.data()).ok);
         Game s;
-        put(s.image, kEnv + 0x11F00 + 0x58, bad);
+        put(s.image, kEnv + kWeather.forecast + 0x58, bad);
         CHECK(!read_forecast(s.image.data()).ok);
-        put(s.image, kEnv + 0x11F00 + 0x48, uint32_t{0xFFFFFFFF});
+        put(s.image, kEnv + kWeather.forecast + 0x48, uint32_t{0xFFFFFFFF});
         CHECK(!read_forecast(s.image.data()).ok);
         Game n;
         put(n.slots, 0, std::numeric_limits<float>::quiet_NaN());
@@ -219,7 +220,7 @@ namespace
 
 int main()
 {
-    for (const pitmod::game_build::Addresses *a : {&pitmod::game_build::k16996, &pitmod::game_build::k17024, &pitmod::game_build::k17025})
+    for (const pitmod::game_build::Addresses *a : {&pitmod::game_build::k16996, &pitmod::game_build::k17024, &pitmod::game_build::k17025, &pitmod::game_build::k1710, &pitmod::game_build::k1711})
     {
         use(*a);
         reads_forecast();

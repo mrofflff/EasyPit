@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Works with Automobilista 2 1.7.1.1 and 1.7.1.0. After the game update, tyre choice, automatic fuel, the pit button and the rain forecast were off.
+
+Updating from 1.2: replace EasyPit.addon64. Your settings and buttons are kept.
+
 ## 1.2.0
 
 - Fixed: controllers could only use B to leave the pit box early. You can now set any button you want, on a controller, wheel, button box or keyboard.

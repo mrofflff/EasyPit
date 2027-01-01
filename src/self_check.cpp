@@ -564,6 +564,7 @@ namespace
             std::copy(std::begin(o.probe_checks), std::end(o.probe_checks), std::begin(t->probe_checks));
             t->car_model = o.car_model;
             t->car_fuel = o.car_fuel;
+            t->weather = o.weather;
             break;
         case Feature::tyre_names:
             t->family_ptr = o.family_ptr;

@@ -5,7 +5,7 @@
 // reading AMS2AVX.exe 1.7.0.25 (dev notes v1.1.5), confirmed on the road in test PL1 (dev notes v1.1.6): the path changes where the car turns
 // off the track onto the pit road.
 //
-// It changes nothing, hooks nothing and calls no game function. Every read is guarded, and nothing is read unless the game is 1.7.0.25
+// It changes nothing, hooks nothing and calls no game function. Every read is guarded, and nothing is read unless the game is 1.7.0.25, 1.7.1.0 or 1.7.1.1
 // and the code the offsets come from is there, byte for byte.
 //
 // Both builds (pit_signals.cpp): read() and PitRoad, which opens the Auto damage box (v1.1.6). Dev build only (pit_signal_log.cpp): the

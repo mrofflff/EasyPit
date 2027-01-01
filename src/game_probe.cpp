@@ -18,9 +18,6 @@ namespace
     // 0x29809C0 in 1.6.9.96, returned by 0x5A3F70, 0x629710 and 0x647770).
     const pitmod::game_build::Addresses &A() { return pitmod::game_build::current(); }
 
-    constexpr size_t kEnvTypes = 0x448, kEnvState = 0x4B10, kEnvForecast = 0x11F00, kEnvClock = 0x120A4, kEnvRate = 0x120A8;
-    constexpr size_t kStateNow = 0x4658, kStateNext = 0x465C, kStateMix = 0x4660;
-
     bool lea_points_to(const uint8_t *image, size_t rva, size_t target)
     {
         const int32_t disp = static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(rva) - 7);
@@ -106,9 +103,10 @@ bool pitmod::game_probe::verify(const uint8_t *image, size_t image_size)
 Forecast pitmod::game_probe::read_forecast(const uint8_t *base)
 {
     Forecast f;
+    const pitmod::game_build::Addresses::Weather &w = A().weather;
     const uint8_t *env = base + A().env, *types_at = nullptr;
     List slots, types;
-    if (!get(env, kEnvTypes, &types_at) || types_at == nullptr || !get_list(types_at + 0x18, &types) || !get_list(env + kEnvForecast, &slots))
+    if (!get(env, w.types, &types_at) || types_at == nullptr || !get_list(types_at + 0x18, &types) || !get_list(env + w.forecast, &slots))
         return f;
     if (slots.stride != 0x1C)
         return f;
@@ -122,8 +120,8 @@ Forecast pitmod::game_probe::read_forecast(const uint8_t *base)
             return f;
         type_name(types, f.slots[i].type, f.slots[i].name);
     }
-    const uint8_t *state = env + kEnvState;
-    f.ok = get(env, kEnvClock, &f.clock) && get(env, kEnvRate, &f.rate) && get(state, kStateNow, &f.now) && get(state, kStateNext, &f.next) && get(state, kStateMix, &f.mix);
+    const uint8_t *state = env + w.state;
+    f.ok = get(env, w.clock, &f.clock) && get(env, w.rate, &f.rate) && get(state, w.now, &f.now) && get(state, w.next, &f.next) && get(state, w.mix, &f.mix);
     type_name(types, f.now, f.now_name);
     type_name(types, f.next, f.next_name);
     return f;

@@ -87,6 +87,38 @@ namespace
         id.image_size = 0x2F25000;
         const KnownBuild *k25plain = match(id, kKnown, kKnownCount, &why);
         CHECK(k25plain != nullptr && k25plain->addresses == nullptr);   // AMS2.exe 1.7.0.25: known, no table
+
+        // 1.7.1.0 (2026-12-30): its own table, with other weather offsets; AMS2.exe known without one.
+        id = avx();
+        std::strcpy(id.version, "1.7.1.0");
+        id.file_size = 43061832;
+        id.pe_time = 0x6B3408D1;
+        id.image_size = 0x2EF6000;
+        std::strcpy(id.sha256, "E7EEE338FC3463AABC92806DAF13FA3343C74A12C3732A277AB7A3822C435555");
+        const KnownBuild *k171 = match(id, kKnown, kKnownCount, &why);
+        CHECK(k171 != nullptr && k171->addresses == &pitmod::game_build::k1710 && std::strcmp(k171->addresses->build, "1.7.1.0") == 0);
+        CHECK(pitmod::game_build::k1710.weather.forecast == 0x11F80 && pitmod::game_build::k17025.weather.forecast == 0x11F00);
+        std::strcpy(id.sha256, "D3E7D382F058D2C258CA36108FB849ADEECD72DF0AF15B6D034913484892ACED");   // 1.7.0.25's hash with 1.7.1.0's header
+        CHECK(match(id, kKnown, kKnownCount, &why) == nullptr);
+        std::strcpy(id.exe, "ams2.exe");
+        std::strcpy(id.sha256, "C0894BDDD45B33D27461547B95D9C0892D071432C52B40DB35F163718772866C");
+        id.file_size = 43267144;
+        id.pe_time = 0x6B3409DC;
+        id.image_size = 0x2F28000;
+        const KnownBuild *k171plain = match(id, kKnown, kKnownCount, &why);
+        CHECK(k171plain != nullptr && k171plain->addresses == nullptr);
+
+        // 1.7.1.1 (2026-12-31), the hotfix: same sizes as 1.7.1.0, its own table; the two are never mixed up.
+        id = avx();
+        std::strcpy(id.version, "1.7.1.1");
+        id.file_size = 43061832;
+        id.pe_time = 0x6B36116C;
+        id.image_size = 0x2EF6000;
+        std::strcpy(id.sha256, "8569F471FB1FD0637C340474BF725ED781D772CE1253D8BE43B377B8A6D420FD");
+        const KnownBuild *k1711 = match(id, kKnown, kKnownCount, &why);
+        CHECK(k1711 != nullptr && k1711->addresses == &pitmod::game_build::k1711 && std::strcmp(k1711->addresses->build, "1.7.1.1") == 0);
+        std::strcpy(id.sha256, "E7EEE338FC3463AABC92806DAF13FA3343C74A12C3732A277AB7A3822C435555");   // 1.7.1.0's hash with 1.7.1.1's header
+        CHECK(match(id, kKnown, kKnownCount, &why) == nullptr);
         for (size_t i = 0; i < kKnownCount; ++i)
             CHECK((std::strcmp(kKnown[i].exe, "ams2avx.exe") == 0) == (kKnown[i].addresses != nullptr && kKnown[i].addresses->known() &&
                 std::strcmp(kKnown[i].addresses->build, kKnown[i].version) == 0));

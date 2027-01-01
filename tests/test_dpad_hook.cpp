@@ -522,7 +522,8 @@ namespace
         // The XInputGetState import of the installed build (dev notes, v0.17.0; 1.7.0.24: read from its import table, 2026-12-19).
         pitmod::build_guard::Identity id;
         pitmod::build_guard::read_identity(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Automobilista 2\\AMS2AVX.exe", &id);
-        const size_t at = std::strcmp(id.version, "1.6.9.96") == 0 ? 0x1E1B018 : (std::strcmp(id.version, "1.7.0.24") == 0 || std::strcmp(id.version, "1.7.0.25") == 0) ? 0x1E2A018 : 0;
+        const size_t at = std::strcmp(id.version, "1.6.9.96") == 0 ? 0x1E1B018 : (std::strcmp(id.version, "1.7.0.24") == 0 || std::strcmp(id.version, "1.7.0.25") == 0) ? 0x1E2A018 :
+            (std::strcmp(id.version, "1.7.1.0") == 0 || std::strcmp(id.version, "1.7.1.1") == 0) ? 0x1E2C018 : 0;
         CHECK(at != 0);
         if (at == 0)
         {

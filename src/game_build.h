@@ -5,7 +5,8 @@
 // 1.6.9.96: dev notes Steps 5, 6, 9, 10 and later. 1.7.0.24: ported on 2026-12-19 by comparing the code of both exes function by function
 // (tools/port_diff.py, dev notes "Port to 1.7.0.24"); only addresses moved, plus the struct offsets listed in the table. 1.7.0.25: every
 // check and code hash of the 1.7.0.24 table matches the new exe at the same place, and so do the slots, objects and offsets
-// (tools/check_table.py, dev notes "Port to 1.7.0.25").
+// (tools/check_table.py, dev notes "Port to 1.7.0.25"). 1.7.1.0: the same code moved, and other weather offsets (tools/build_map.py,
+// dev notes "port to AMS2 1.7.1.0").
 #pragma once
 
 #include <cstddef>
@@ -64,12 +65,22 @@ namespace pitmod::game_build
             uint64_t crew, drivers, update, step, fuel_step, mask, strategy, entry, profiles, remove, save, pass_on;
         } fn;
 
+        // game_probe (read only), the weather: offsets in the environment object (types, state, the forecast list, its clock and rate) and
+        // in its state (type now, type next, how far between them). The defaults hold for 1.6.9.96 to 1.7.0.25.
+        struct Weather
+        {
+            uint32_t types = 0x448, state = 0x4B10, forecast = 0x11F00, clock = 0x120A4, rate = 0x120A8;
+            uint32_t now = 0x4658, next = 0x465C, mix = 0x4660;
+        } weather;
+
         bool known() const { return crew_fn != 0; }
     };
 
     extern const Addresses k16996;           // AMS2AVX.exe 1.6.9.96
     extern const Addresses k17024;           // AMS2AVX.exe 1.7.0.24
     extern const Addresses k17025;           // AMS2AVX.exe 1.7.0.25 (the same addresses as 1.7.0.24)
+    extern const Addresses k1710;            // AMS2AVX.exe 1.7.1.0
+    extern const Addresses k1711;            // AMS2AVX.exe 1.7.1.1
 
     // The tables a self-check may start from, oldest first (k17024 has no function hashes: its exe is gone).
     extern const Addresses *const kTables[];

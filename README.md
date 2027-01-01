@@ -1,6 +1,6 @@
 # EasyPit
 
-ReShade add-on (needs ReShade with full add-on support) for Automobilista 2 (builds 1.7.0.25, 1.7.0.24 and 1.6.9.96), single player only.
+ReShade add-on (needs ReShade with full add-on support) for Automobilista 2 (builds 1.7.1.1, 1.7.1.0, 1.7.0.25, 1.7.0.24 and 1.6.9.96), single player only.
 
 What it does: a tyre menu on the D-pad or any buttons you pick when you request a pit stop, a fuel bar in the pit box that shows how much fuel
 reaches the flag, and a pit button that ends the stop early once the tyres are done. To install it, use the release zip and its
@@ -9,6 +9,8 @@ reaches the flag, and a pit button that ends the stop early once the tyres are d
 The mod reads the game's shared memory and, for the tyre and fuel choice and the early release, reads and calls code inside the
 running game (only in single-player sessions, only on game builds it knows or has checked). No game files or game code are in
 this repository, only addresses, byte checks and hashes. Not affiliated with Reiza Studios or ReShade.
+
+New in 1.2.1: works with Automobilista 2 1.7.1.1.
 
 New in 1.2: any button can be set, on a controller, wheel, button box or keyboard (controllers could only use B to leave the pit box early). See `CHANGELOG.md`.
 

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time! The log file helps the most, so please attach it at the bottom.
+        Thanks for taking the time!
   - type: input
     id: modversion
     attributes:
@@ -53,5 +53,5 @@ body:
     id: log
     attributes:
       label: Log file
-      description: Drag EasyPit.log from your game folder into this box.
-    validations: { required: true }
+      description: Optional. This page is public, and the log can show the names of your pit setups. You can send it to me in a private message on OverTake instead.
+    validations: { required: false }
